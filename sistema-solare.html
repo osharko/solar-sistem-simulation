@@ -1,0 +1,2444 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<!--
+  ============================================================================
+  SISTEMA SOLARE 3D INTERATTIVO — singolo file HTML autonomo
+  ============================================================================
+  Stack: Three.js r187 via CDN (jsDelivr, import map) + OrbitControls
+         + CSS2DRenderer. JavaScript vanilla ES6+, CSS custom, nessun build.
+
+  FONTI DATI NUMERICI (in ordine di priorità)
+   - NASA Planetary Fact Sheet / NSSDCA: https://nssdc.gsfc.nasa.gov/planetary/factsheet/
+   - JPL Solar System Dynamics, elementi orbitali approssimati J2000: https://ssd.jpl.nasa.gov
+   - Wikipedia (IT/EN) per descrizioni e curiosità.
+   Note di accuratezza: gli elementi dei pianeti sono quelli J2000 "approssimati"
+   pubblicati dal JPL; per Haumea/Makemake/Eris/Vesta/Pallade/Igea alcuni valori
+   sono approssimati (segnalati nei dati). L'obliquità di Plutone usata è 122,5°
+   (NASA/IAU); il valore 57° talvolta citato è l'angolo supplementare.
+
+  FONTI IMMAGINI (schede dettaglio) — foto reali NASA/ESA/ESO/JWST via
+  Wikimedia Commons (hotlink consentita), ogni scheda mostra credito,
+  licenza e link alla pagina fonte. Elenco file nei crediti delle schede.
+
+  TEXTURE 3D — texture procedurali generate via canvas 2D (sezione
+  "Texture procedurali"): il file resta utilizzabile anche offline. Con rete
+  vengono caricati in background gli upgrading reali da Solar System Scope
+  (CC BY 4.0 — https://www.solarsystemscope.com/textures/), con fallback
+  automatico alle procedurali se la rete non risponde.
+
+  SCALE — due modalità con transizione animata:
+   - "didattica": distanze logaritmiche  d = 60·log10(1 + d_Mkm/20)  e
+     raggi compressi  r = 2·(R/R_Terra)^0.4  (funzioni distDidattica e
+     raggioDidascal, commentate sotto). Il Sole non "inghiotte" Mercurio.
+   - "realistica": 1 unità di scena = 1 milione di km, proporzioni vere.
+  ============================================================================
+-->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Modello interattivo 3D del Sistema Solare: orbite kepleriane, lune, fascia di asteroidi, schede con foto NASA/ESA e controllo del tempo.">
+<title>Sistema Solare 3D interattivo</title>
+<style>
+/* ==========================================================================
+   TEMA "SPAZIO PROFONDO" — UI scura, vetri fumé, accenti oro/azzurro
+   ========================================================================== */
+:root{
+  --bg:#04060d;
+  --vetro:rgba(11,16,30,.84);
+  --vetro-bordo:rgba(130,165,255,.16);
+  --testo:#dfe6f5;
+  --testo-2:#93a0bd;
+  --oro:#e8b34b;
+  --azzurro:#7ec8e3;
+  --pericolo:#e07b5a;
+  --raggio:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%;overflow:hidden}
+body{
+  background:var(--bg);
+  color:var(--testo);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+#contenitore{position:fixed;inset:0}
+#contenitore canvas{display:block}
+
+/* Pannello "vetro" riutilizzabile (glassmorphism scuro) */
+.vetro{
+  background:var(--vetro);
+  border:1px solid var(--vetro-bordo);
+  border-radius:var(--raggio);
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
+  box-shadow:0 8px 32px rgba(0,0,0,.45);
+}
+.nascosto{display:none !important}
+
+/* ---------- HUD in alto a sinistra: titolo + data simulata ---------- */
+#hud{position:fixed;top:12px;left:12px;z-index:20;max-width:min(420px,72vw);pointer-events:none}
+#hud h1{
+  margin:0;font-size:19px;font-weight:650;letter-spacing:.4px;
+  color:var(--testo);text-shadow:0 0 14px rgba(126,200,227,.35);
+}
+#hud h1 b{color:var(--oro)}
+#data-sim{
+  margin-top:4px;font-size:13px;color:var(--azzurro);
+  font-variant-numeric:tabular-nums;text-shadow:0 1px 6px #000;
+}
+#hud .sorgenti{margin-top:3px;font-size:10.5px;color:var(--testo-2);text-shadow:0 1px 4px #000}
+
+/* ---------- Pannello comandi (alto a destra) ---------- */
+#controlli{position:fixed;top:12px;right:12px;z-index:30;width:238px;padding:10px}
+#btn-controlli{
+  width:100%;text-align:left;font-weight:600;font-size:13.5px;
+  background:transparent;border:0;color:var(--testo);cursor:pointer;padding:2px 4px;
+}
+#controlli-body{margin-top:8px;display:flex;flex-direction:column;gap:7px}
+#controlli.chiuso #controlli-body{display:none}
+.row{font-size:13px;color:var(--testo)}
+.row label{display:flex;align-items:center;gap:8px;cursor:pointer}
+.row input[type=checkbox]{accent-color:var(--azzurro);width:15px;height:15px}
+.btn{
+  background:rgba(255,255,255,.06);
+  border:1px solid var(--vetro-bordo);
+  color:var(--testo);
+  border-radius:9px;
+  padding:6px 10px;
+  font:inherit;font-size:12.5px;
+  cursor:pointer;
+  transition:background .15s,border-color .15s;
+}
+.btn:hover{background:rgba(255,255,255,.13)}
+.btn.attivo{border-color:var(--oro);color:var(--oro)}
+.btn:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--oro);outline-offset:2px}
+.nota{margin:2px 0 0;font-size:10.5px;color:var(--testo-2);line-height:1.4}
+
+/* ---------- Barra del tempo (in basso, sopra il selettore) ---------- */
+#timebar{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:64px;z-index:25;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
+  padding:9px 14px;max-width:min(860px,96vw);
+}
+#vel-slider{width:min(240px,34vw);accent-color:var(--oro)}
+#vel-label{
+  min-width:110px;text-align:center;font-size:12.5px;color:var(--oro);
+  font-variant-numeric:tabular-nums;
+}
+.preset{display:flex;gap:5px;flex-wrap:wrap}
+.preset .btn{padding:4px 8px;font-size:11.5px}
+
+/* ---------- Selettore rapido (pills in basso) ---------- */
+#selettore{
+  position:fixed;left:0;right:0;bottom:0;z-index:25;
+  display:flex;gap:6px;align-items:center;
+  padding:9px 12px calc(9px + env(safe-area-inset-bottom));
+  overflow-x:auto;scrollbar-width:thin;
+  background:linear-gradient(to top,rgba(3,5,12,.92),rgba(3,5,12,0));
+}
+#selettore::-webkit-scrollbar{height:5px}
+#selettore::-webkit-scrollbar-thumb{background:rgba(130,165,255,.3);border-radius:3px}
+.pill{
+  flex:0 0 auto;
+  background:rgba(255,255,255,.05);
+  border:1px solid var(--vetro-bordo);
+  color:var(--testo);
+  border-radius:999px;
+  padding:5px 13px;
+  font:inherit;font-size:12.5px;
+  cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s;
+}
+.pill:hover{background:rgba(255,255,255,.14)}
+.pill.attivo{border-color:var(--oro);color:var(--oro);background:rgba(232,179,75,.12)}
+
+/* ---------- Scheda dettagli (sidebar destra / bottom-sheet mobile) ---------- */
+#scheda{
+  position:fixed;top:64px;right:12px;bottom:120px;width:352px;z-index:40;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#scheda-testata{padding:14px 16px 10px;border-bottom:1px solid var(--vetro-bordo)}
+#scheda-briciolette{font-size:12px;color:var(--testo-2);margin-bottom:4px}
+#scheda-briciolette button{
+  background:none;border:0;color:var(--azzurro);cursor:pointer;font:inherit;
+  font-size:12px;padding:0;text-decoration:underline;
+}
+#scheda-nome{margin:0;font-size:21px;color:var(--oro);letter-spacing:.3px}
+#scheda-tipo{margin:2px 0 8px;font-size:12px;color:var(--testo-2)}
+.scheda-azioni{display:flex;gap:8px}
+.scheda-azioni .btn{flex:0 0 auto}
+#scheda-chiudi{margin-left:auto}
+#scheda-corpo{padding:12px 16px 18px;overflow-y:auto;scrollbar-width:thin}
+#scheda-corpo::-webkit-scrollbar{width:6px}
+#scheda-corpo::-webkit-scrollbar-thumb{background:rgba(130,165,255,.3);border-radius:3px}
+
+figure.scheda-img{margin:0 0 12px}
+figure.scheda-img img,figure.scheda-img canvas{
+  width:100%;border-radius:10px;display:block;border:1px solid var(--vetro-bordo);
+  background:#0a0f1e;
+}
+figure.scheda-img figcaption{margin-top:6px;font-size:11px;color:var(--testo-2);line-height:1.45}
+figure.scheda-img .credito a{color:var(--azzurro)}
+.scheda-tabelle{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:12px}
+.scheda-tabelle th{
+  text-align:left;color:var(--testo-2);font-weight:500;
+  padding:4px 8px 4px 0;white-space:nowrap;vertical-align:top;width:44%;
+}
+.scheda-tabelle td{padding:4px 0;color:var(--testo);vertical-align:top}
+.scheda-tabelle tr{border-bottom:1px solid rgba(130,165,255,.07)}
+#scheda h4{margin:14px 0 6px;font-size:13px;color:var(--azzurro);letter-spacing:.4px}
+#scheda p.desc{margin:0;font-size:13px;line-height:1.55}
+#scheda ul.curiosita{margin:0;padding-left:18px;font-size:12.5px;line-height:1.55}
+#scheda ul.curiosita li{margin-bottom:4px}
+.lune-box{display:flex;flex-wrap:wrap;gap:6px}
+.luna-btn{
+  background:rgba(126,200,227,.08);
+  border:1px solid rgba(126,200,227,.3);
+  color:var(--testo);border-radius:999px;padding:4px 11px;
+  font:inherit;font-size:12px;cursor:pointer;
+}
+.luna-btn:hover{background:rgba(126,200,227,.2)}
+.scheda-creditini{margin-top:14px;font-size:10px;color:var(--testo-2);line-height:1.5}
+.scheda-creditini a{color:var(--azzurro)}
+.img-nota{font-size:11px;color:var(--pericolo);margin-top:5px}
+
+/* ---------- Tooltip hover ---------- */
+#tooltip{
+  position:fixed;z-index:60;pointer-events:none;
+  background:var(--vetro);border:1px solid var(--vetro-bordo);
+  border-radius:9px;padding:5px 10px;font-size:12.5px;
+  box-shadow:0 4px 18px rgba(0,0,0,.5);
+  transform:translate(14px,10px);
+}
+#tooltip b{color:var(--oro)}
+#tooltip span{color:var(--testo-2);font-size:11px}
+
+/* ---------- Etichette CSS2D dei corpi ---------- */
+.etichetta{
+  pointer-events:auto;cursor:pointer;
+  color:#cfe0ff;font-size:12px;white-space:nowrap;
+  background:rgba(8,12,24,.6);
+  border:1px solid rgba(126,200,227,.28);
+  padding:2px 8px;border-radius:10px;
+  text-shadow:0 0 6px #000;
+  transition:opacity .2s;
+}
+.etichetta:hover{border-color:var(--oro);color:var(--oro)}
+.etichetta-luna{font-size:10.5px;opacity:.85;padding:1px 6px}
+
+/* ---------- Overlay di avvio e errore WebGL ---------- */
+#boot,#errore{
+  position:fixed;inset:0;z-index:100;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+  background:var(--bg);text-align:center;padding:24px;
+}
+#boot p,#errore p{color:var(--testo-2);max-width:520px}
+#errore h2{color:var(--pericolo);margin:0}
+.spinner{
+  width:44px;height:44px;border-radius:50%;
+  border:3px solid rgba(126,200,227,.2);border-top-color:var(--oro);
+  animation:gira 1s linear infinite;
+}
+@keyframes gira{to{transform:rotate(360deg)}}
+
+/* ---------- Mobile ---------- */
+@media (max-width:760px){
+  #hud{max-width:60vw}
+  #hud h1{font-size:16px}
+  #controlli{width:200px;top:auto;bottom:118px;right:8px}
+  #timebar{bottom:104px;gap:7px;padding:7px 10px}
+  #vel-slider{width:38vw}
+  #scheda{
+    top:auto;left:8px;right:8px;bottom:8px;width:auto;max-height:58vh;
+  }
+}
+/* ---------- Movimento ridotto: disattiva animazioni CSS ---------- */
+@media (prefers-reduced-motion:reduce){
+  *{transition:none !important;animation:none !important}
+}
+</style>
+</head>
+<body>
+<!-- Contenitore del rendering 3D (canvas WebGL + overlay etichette CSS2D) -->
+<div id="contenitore"></div>
+
+<!-- Overlay di avvio: resta finché Three.js non è caricato -->
+<div id="boot" role="status">
+  <div class="spinner" aria-hidden="true"></div>
+  <p id="boot-msg">Caricamento del motore 3D (Three.js) da CDN…</p>
+</div>
+
+<!-- Fallback se WebGL non è disponibile -->
+<div id="errore" class="nascosto" role="alert">
+  <h2>WebGL non disponibile</h2>
+  <p>Il tuo browser o dispositivo non supporta WebGL, necessario per la visualizzazione 3D.
+     Prova ad aggiornare il browser, abilitare l'hardware acceleration oppure aprire la pagina
+     da un browser recente (Chrome, Firefox, Edge, Safari).</p>
+</div>
+
+<!-- HUD: titolo + data simulata -->
+<header id="hud">
+  <h1>Sistema <b>Solare</b> 3D</h1>
+  <div id="data-sim" aria-live="polite">—</div>
+  <div class="sorgenti">Dati: NASA/NSSDCA · JPL SSD — Foto: NASA/ESA/ESO via Wikimedia Commons</div>
+</header>
+
+<!-- Pannello comandi / view -->
+<div id="controlli" class="vetro" role="region" aria-label="Comandi della visualizzazione">
+  <button id="btn-controlli" aria-expanded="true" aria-controls="controlli-body">⚙️ Comandi</button>
+  <div id="controlli-body">
+    <div class="row"><label><input type="checkbox" id="tg-etichette" checked> Etichette dei corpi</label></div>
+    <div class="row"><label><input type="checkbox" id="tg-orbite" checked> Linee delle orbite</label></div>
+    <div class="row"><label><input type="checkbox" id="tg-scie"> Scie dei pianeti</label></div>
+    <div class="row"><label><input type="checkbox" id="tg-griglia"> Griglia dell'eclittica</label></div>
+    <div class="row"><label><input type="checkbox" id="tg-kuiper" checked> Cintura di Kuiper</label></div>
+    <button id="btn-scala" class="btn" aria-pressed="false">Scala: didattica</button>
+    <button id="btn-vista" class="btn">🌌 Vista generale</button>
+    <button id="btn-tour" class="btn" aria-pressed="false">🛰️ Tour automatico</button>
+    <p class="nota">Trascina: ruota · rotella/pinch: zoom · tasto destro o due dita: pan ·
+    doppio clic su un corpo: inquadra e segui · Esc: chiude la scheda</p>
+  </div>
+</div>
+
+<!-- Controllo del tempo simulato -->
+<div id="timebar" class="vetro" role="group" aria-label="Controllo del tempo simulato">
+  <button id="btn-pausa" class="btn" aria-label="Metti in pausa la simulazione">⏸️ Pausa</button>
+  <button id="btn-reset" class="btn" aria-label="Torna alla data odierna">↺ Oggi</button>
+  <input type="range" id="vel-slider" min="-4.934" max="3.562" step="0.005" value="0"
+         aria-label="Velocità della simulazione, scala esponenziale da tempo reale a 10 anni al secondo">
+  <span id="vel-label">1 giorno/s</span>
+  <span class="preset" role="group" aria-label="Preset di velocità">
+    <button class="btn preset-btn" data-p="reale">Tempo reale</button>
+    <button class="btn preset-btn" data-p="1">1 giorno/s</button>
+    <button class="btn preset-btn" data-p="30.44">1 mese/s</button>
+    <button class="btn preset-btn" data-p="365.25">1 anno/s</button>
+  </span>
+</div>
+
+<!-- Selettore rapido (generato da JS) -->
+<nav id="selettore" aria-label="Selettore rapido dei corpi celesti"></nav>
+
+<!-- Scheda dettagli (generata da JS) -->
+<aside id="scheda" class="vetro nascosto" role="dialog" aria-label="Scheda del corpo celeste">
+  <div id="scheda-testata">
+    <div id="scheda-briciolette"></div>
+    <h2 id="scheda-nome"></h2>
+    <p id="scheda-tipo"></p>
+    <div class="scheda-azioni">
+      <button id="scheda-inquadra" class="btn">🎯 Inquadra</button>
+      <button id="scheda-chiudi" class="btn" aria-label="Chiudi la scheda">✕</button>
+    </div>
+  </div>
+  <div id="scheda-corpo"></div>
+</aside>
+
+<!-- Tooltip hover -->
+<div id="tooltip" class="nascosto" aria-hidden="true"></div>
+
+<noscript><p style="padding:20px">Questo modello richiede JavaScript abilitato.</p></noscript>
+
+<!-- Guardia di avvio: se il modulo non parte (CDN irraggiungibile, import map
+     non supportata…) dopo 8 secondi mostra un messaggio chiaro. -->
+<script>
+window.addEventListener('load', function(){
+  setTimeout(function(){
+    if(!window.__SOLARE_AVVIATO){
+      var m = document.getElementById('boot-msg');
+      if(m) m.innerHTML = 'Impossibile caricare Three.js dalla CDN.<br>' +
+        'Serve una connessione a Internet al primo avvio (librerie via jsDelivr).<br>' +
+        'Le texture procedurali e i dati sono già inclusi nel file.';
+      var s = document.querySelector('#boot .spinner');
+      if(s) s.style.display = 'none';
+    }
+  }, 8000);
+});
+</script>
+
+<!-- Import map: fissa la versione stabile di Three.js (r187) e i moduli addons -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+// Il modulo è stato caricato: la guardia di avvio non deve più allarmarsi.
+window.__SOLARE_AVVIATO = true;
+
+/* ==========================================================================
+   COSTANTI E UTILITÀ
+   ========================================================================== */
+const J2000 = Date.UTC(2000, 0, 1, 12, 0, 0); // epocha J2000 in ms
+const AU_MKM = 149.598;      // 1 UA espressa in milioni di km
+const RIDUC = 20;            // parametrino della compressione logaritmica (Mkm)
+const KDIST = 60;            // fattore di scala distanza "didattica"
+const KSIZE = 2;             // fattore di scala dimensione "didattica"
+const ESP_SIZE = 0.4;        // esponente di compressione dei raggi
+
+const g2r = d => d * Math.PI / 180;                       // gradi → radianti
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const easeInOut = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const $ = id => document.getElementById(id);
+
+// Distanza elicocentrica "didattica" (unità di scena): logaritmica, così
+// Mercurio e Nettuno convivono nella stessa visuale.
+function distDidattica(rAU){ return KDIST * Math.log10(1 + rAU * AU_MKM / RIDUC); }
+// Raggio "didattico": radice di 0.4 sul raggio terrestre → il Sole resta
+// enorme ma non inghiotte le orbithe interne.
+function raggioDidascal(rKm){ return KSIZE * Math.pow(rKm / 6371, ESP_SIZE); }
+// Raggio "realistico": 1 unità = 1 milione di km.
+function raggioReale(rKm){ return rKm / 1e6; }
+// Raggio orbitale in unità di scena, interpolato fra le due scale.
+function scalaRaggioAU(rAU){ return lerp(distDidattica(rAU), rAU * AU_MKM, miscela); }
+
+// Risolve l'equazione di Keplero M = E − e·sin(E) con Newton-Raphson.
+function risolviKepler(M, e){
+  M = M % (2 * Math.PI);
+  if(M < 0) M += 2 * Math.PI;
+  let E = M;
+  for(let k = 0; k < 12; k++){
+    const f = E - e * Math.sin(E) - M;
+    const fp = 1 - e * Math.cos(E);
+    const dE = f / fp;
+    E -= dE;
+    if(Math.abs(dE) < 1e-9) break;
+  }
+  return E;
+}
+/* ==========================================================================
+   IMMAGINI REALI PER LE SCHEDE — NASA/ESA/ESO via Wikimedia Commons.
+   u = miniatura 1200px · o = originale · p = pagina Commons · c = credito
+   Ogni scheda mostra credito + licenza + link, con fallback procedurale
+   se l'immagine non è caricabile (es. offline).
+   ========================================================================== */
+const IMG = {
+ sole:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/83/The_Sun_in_white_light.jpg/1280px-The_Sun_in_white_light.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/8/83/The_Sun_in_white_light.jpg',p:'https://commons.wikimedia.org/wiki/File:The_Sun_in_white_light.jpg',c:'Matúš Motlo',l:'CC BY-SA 4.0'},
+ mercurio:{u:'https://upload.wikimedia.org/wikipedia/commons/4/4a/Mercury_in_true_color.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/4/4a/Mercury_in_true_color.jpg',p:'https://commons.wikimedia.org/wiki/File:Mercury_in_true_color.jpg',c:'NASA/JPL-Caltech/OSS (PIA11364)',l:'Public domain'},
+ venere:{u:'https://upload.wikimedia.org/wikipedia/commons/5/5c/Venus_Mariner_10_true_color.png',o:'https://upload.wikimedia.org/wikipedia/commons/5/5c/Venus_Mariner_10_true_color.png',p:'https://commons.wikimedia.org/wiki/File:Venus_Mariner_10_true_color.png',c:'NASA/Mariner 10 (elaborazione Omarius257)',l:'Public domain'},
+ terra:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Meteosat-12-fci-march-equinox-2025-noon.jpg/1280px-Meteosat-12-fci-march-equinox-2025-noon.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/2/2d/Meteosat-12-fci-march-equinox-2025-noon.jpg',p:'https://commons.wikimedia.org/wiki/File:Meteosat-12-fci-march-equinox-2025-noon.jpg',c:'EUMETSAT/Meteosat-12',l:'© EUMETSAT, con attribuzione'},
+ marte:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png/1280px-Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png',o:'https://upload.wikimedia.org/wikipedia/commons/0/0c/Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png',p:'https://commons.wikimedia.org/wiki/File:Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png',c:'NASA/ESA/Hubble (elab. K. Gill)',l:'CC BY 2.0'},
+ giove:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Jupiter_OPAL_2024.png/1280px-Jupiter_OPAL_2024.png',o:'https://upload.wikimedia.org/wikipedia/commons/e/e2/Jupiter_OPAL_2024.png',p:'https://commons.wikimedia.org/wiki/File:Jupiter_OPAL_2024.png',c:'NASA/ESA/Hubble (programma OPAL 2024)',l:'Public domain'},
+ saturno:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/43/Saturn_global_view_from_Cassini%2C_rings_open_Better_Colour.png/1280px-Saturn_global_view_from_Cassini%2C_rings_open_Better_Colour.png',o:'https://upload.wikimedia.org/wikipedia/commons/4/43/Saturn_global_view_from_Cassini%2C_rings_open_Better_Colour.png',p:'https://commons.wikimedia.org/wiki/File:Saturn_global_view_from_Cassini,_rings_open_Better_Colour.png',c:'NASA/JPL-Caltech/SSI (composito G. Ugarkovic)',l:'Public domain'},
+ urano:{u:'https://upload.wikimedia.org/wikipedia/commons/6/69/Uranus_Voyager2_color_calibrated.png',o:'https://upload.wikimedia.org/wikipedia/commons/6/69/Uranus_Voyager2_color_calibrated.png',p:'https://commons.wikimedia.org/wiki/File:Uranus_Voyager2_color_calibrated.png',c:'NASA/Voyager 2 (calibrazione Ardenau4)',l:'CC0'},
+ nettuno:{u:'https://upload.wikimedia.org/wikipedia/commons/b/b9/Neptune_Voyager2_color_calibrated.png',o:'https://upload.wikimedia.org/wikipedia/commons/b/b9/Neptune_Voyager2_color_calibrated.png',p:'https://commons.wikimedia.org/wiki/File:Neptune_Voyager2_color_calibrated.png',c:'NASA/Voyager 2 (calibrazione Ardenau4)',l:'CC0'},
+ cerere:{u:'https://upload.wikimedia.org/wikipedia/commons/7/76/Ceres_-_RC3_-_Haulani_Crater_%2822381131691%29_%28cropped%29.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/7/76/Ceres_-_RC3_-_Haulani_Crater_%2822381131691%29_%28cropped%29.jpg',p:'https://commons.wikimedia.org/wiki/File:Ceres_-_RC3_-_Haulani_Crater_(22381131691)_(cropped).jpg',c:'NASA/sonda Dawn (elab. J. Cowart)',l:'Public domain'},
+ plutone:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/ca/Pluto_in_True_Color_-_High-Res.png/1280px-Pluto_in_True_Color_-_High-Res.png',o:'https://upload.wikimedia.org/wikipedia/commons/c/ca/Pluto_in_True_Color_-_High-Res.png',p:'https://commons.wikimedia.org/wiki/File:Pluto_in_True_Color_-_High-Res.png',c:'NASA/JHU-APL/SwRI/A. Parker (New Horizons)',l:'Public domain'},
+ haumea:{u:'https://upload.wikimedia.org/wikipedia/commons/2/2b/Haumea_Hubble.png',o:'https://upload.wikimedia.org/wikipedia/commons/2/2b/Haumea_Hubble.png',p:'https://commons.wikimedia.org/wiki/File:Haumea_Hubble.png',c:'NASA/ESA/Hubble (WFC3)',l:'Public domain'},
+ makemake:{u:'https://upload.wikimedia.org/wikipedia/commons/2/29/Makemake_and_its_moon.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/2/29/Makemake_and_its_moon.jpg',p:'https://commons.wikimedia.org/wiki/File:Makemake_and_its_moon.jpg',c:"NASA/ESA/A. Parker (rappresentazione artistica)",l:'CC BY 4.0'},
+ eride:{u:'https://upload.wikimedia.org/wikipedia/commons/6/63/Eris_and_moon_Dysnomia_JWST_NIRCam.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/6/63/Eris_and_moon_Dysnomia_JWST_NIRCam.jpg',p:'https://commons.wikimedia.org/wiki/File:Eris_and_moon_Dysnomia_JWST_NIRCam.jpg',c:'NASA/ESA/CSA/JWST NIRCam',l:'CC BY-SA 4.0'},
+ vesta:{u:'https://upload.wikimedia.org/wikipedia/commons/5/51/Vesta_in_natural_color.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/5/51/Vesta_in_natural_color.jpg',p:'https://commons.wikimedia.org/wiki/File:Vesta_in_natural_color.jpg',c:'NASA/JPL/MPS/DLR/IDA (elab. B. Jónsson)',l:'Public domain'},
+ pallade:{u:'https://upload.wikimedia.org/wikipedia/commons/d/d4/Potw1749a_Pallas_crop.png',o:'https://upload.wikimedia.org/wikipedia/commons/d/d4/Potw1749a_Pallas_crop.png',p:'https://commons.wikimedia.org/wiki/File:Potw1749a_Pallas_crop.png',c:'ESO/VLT-SPHERE (Vernazza et al.)',l:'CC BY 4.0'},
+ igea:{u:'https://upload.wikimedia.org/wikipedia/commons/8/88/SPHERE_image_of_Hygiea.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/8/88/SPHERE_image_of_Hygiea.jpg',p:'https://commons.wikimedia.org/wiki/File:SPHERE_image_of_Hygiea.jpg',c:'ESO/VLT-SPHERE (P. Vernazza et al., algoritmo MISTRAL)',l:'CC BY 4.0'},
+ luna:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/FullMoon2010.jpg/1280px-FullMoon2010.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/e/e1/FullMoon2010.jpg',p:'https://commons.wikimedia.org/wiki/File:FullMoon2010.jpg',c:'Gregory H. Revera',l:'CC BY-SA 3.0'},
+ fobos:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Phobos_colour_2008.jpg/1280px-Phobos_colour_2008.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/5/5c/Phobos_colour_2008.jpg',p:'https://commons.wikimedia.org/wiki/File:Phobos_colour_2008.jpg',c:'NASA/JPL-Caltech/University of Arizona (MRO)',l:'Public domain'},
+ deimos:{u:'https://upload.wikimedia.org/wikipedia/commons/8/86/NASA-Deimos-MarsMoon-20090221.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/8/86/NASA-Deimos-MarsMoon-20090221.jpg',p:'https://commons.wikimedia.org/wiki/File:NASA-Deimos-MarsMoon-20090221.jpg',c:'NASA/JPL/University of Arizona (MRO)',l:'Public domain'},
+ io:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/07/Io_highest_resolution_natural_color.png/1280px-Io_highest_resolution_natural_color.png',o:'https://upload.wikimedia.org/wikipedia/commons/0/07/Io_highest_resolution_natural_color.png',p:'https://commons.wikimedia.org/wiki/File:Io_highest_resolution_natural_color.png',c:'NASA/Galileo (PIA02308)',l:'Public domain'},
+ europa:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b3/Europa_-_Perijove_45_%28cropped%29.png/1280px-Europa_-_Perijove_45_%28cropped%29.png',o:'https://upload.wikimedia.org/wikipedia/commons/b/b3/Europa_-_Perijove_45_%28cropped%29.png',p:'https://commons.wikimedia.org/wiki/File:Europa_-_Perijove_45_(cropped).png',c:'NASA/JPL-Caltech/SwRI/MSSS/K. Gill (Juno)',l:'CC BY 2.0'},
+ ganimede:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/21/Ganymede_-_Perijove_34_Composite.png/1280px-Ganymede_-_Perijove_34_Composite.png',o:'https://upload.wikimedia.org/wikipedia/commons/2/21/Ganymede_-_Perijove_34_Composite.png',p:'https://commons.wikimedia.org/wiki/File:Ganymede_-_Perijove_34_Composite.png',c:'NASA/JPL-Caltech/SwRI/MSSS/K. Gill (Juno)',l:'CC BY 2.0'},
+ callisto:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Callisto_VGR2_C2060635_OGB.png/1280px-Callisto_VGR2_C2060635_OGB.png',o:'https://upload.wikimedia.org/wikipedia/commons/c/c6/Callisto_VGR2_C2060635_OGB.png',p:'https://commons.wikimedia.org/wiki/File:Callisto_VGR2_C2060635_OGB.png',c:'NASA/Voyager 2 (elab. zelario12)',l:'CC BY-SA 2.0'},
+ mimas:{u:'https://upload.wikimedia.org/wikipedia/commons/5/5e/Mimas_Masked.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/5/5e/Mimas_Masked.jpg',p:'https://commons.wikimedia.org/wiki/File:Mimas_Masked.jpg',c:'NASA/JPL/Space Science Institute (Cassini)',l:'Public domain'},
+ encelado:{u:'https://upload.wikimedia.org/wikipedia/commons/8/83/PIA17202_-_Approaching_Enceladus.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/8/83/PIA17202_-_Approaching_Enceladus.jpg',p:'https://commons.wikimedia.org/wiki/File:PIA17202_-_Approaching_Enceladus.jpg',c:'NASA/JPL (Cassini, PIA17202)',l:'Public domain'},
+ rea:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/PIA07763_Rhea_full_globe5.jpg/1280px-PIA07763_Rhea_full_globe5.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/a/ab/PIA07763_Rhea_full_globe5.jpg',p:'https://commons.wikimedia.org/wiki/File:PIA07763_Rhea_full_globe5.jpg',c:'NASA/JPL/Space Science Institute (Cassini)',l:'Public domain'},
+ titan:{u:'https://upload.wikimedia.org/wikipedia/commons/f/fe/Titan_in_true_color_by_Kevin_M._Gill.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/f/fe/Titan_in_true_color_by_Kevin_M._Gill.jpg',p:'https://commons.wikimedia.org/wiki/File:Titan_in_true_color_by_Kevin_M._Gill.jpg',c:'NASA/JPL-Caltech/SSI/K. Gill (Cassini)',l:'CC BY 2.0'},
+ giapeto:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/49/Iapetus_as_seen_by_Cassini_True_Color.png/1280px-Iapetus_as_seen_by_Cassini_True_Color.png',o:'https://upload.wikimedia.org/wikipedia/commons/4/49/Iapetus_as_seen_by_Cassini_True_Color.png',p:'https://commons.wikimedia.org/wiki/File:Iapetus_as_seen_by_Cassini_True_Color.png',c:'NASA/Cassini (elaborazione Anonymsiy)',l:'Public domain'},
+ miranda:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Miranda_mosaic_in_color_-_Voyager_2.png/1280px-Miranda_mosaic_in_color_-_Voyager_2.png',o:'https://upload.wikimedia.org/wikipedia/commons/c/c2/Miranda_mosaic_in_color_-_Voyager_2.png',p:'https://commons.wikimedia.org/wiki/File:Miranda_mosaic_in_color_-_Voyager_2.png',c:'NASA/Voyager 2 (elab. zelario12)',l:'CC BY-SA 2.0'},
+ ariel:{u:'https://upload.wikimedia.org/wikipedia/commons/8/84/Ariel_in_monochrome.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/8/84/Ariel_in_monochrome.jpg',p:'https://commons.wikimedia.org/wiki/File:Ariel_in_monochrome.jpg',c:'NASA/Voyager 2 (elab. K. Gill)',l:'CC BY 2.0'},
+ umbriel:{u:'https://upload.wikimedia.org/wikipedia/commons/2/2f/PIA00040_Umbrielx2.47.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/2/2f/PIA00040_Umbrielx2.47.jpg',p:'https://commons.wikimedia.org/wiki/File:PIA00040_Umbrielx2.47.jpg',c:'NASA/JPL (Voyager 2, PIA00040)',l:'Public domain'},
+ titania:{u:'https://upload.wikimedia.org/wikipedia/commons/f/f4/Titania_VGR2_C2684315.png',o:'https://upload.wikimedia.org/wikipedia/commons/f/f4/Titania_VGR2_C2684315.png',p:'https://commons.wikimedia.org/wiki/File:Titania_VGR2_C2684315.png',c:'NASA/Voyager 2 (elab. zelario12)',l:'CC BY-SA 2.0'},
+ oberon:{u:'https://upload.wikimedia.org/wikipedia/commons/6/6d/Oberon_in_true_color_by_Kevin_M._Gill.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/6/6d/Oberon_in_true_color_by_Kevin_M._Gill.jpg',p:'https://commons.wikimedia.org/wiki/File:Oberon_in_true_color_by_Kevin_M._Gill.jpg',c:'NASA/Voyager 2 (elab. K. Gill)',l:'CC BY 2.0'},
+ tritone:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/98/Triton-usgs23-with-frame.jpg/1280px-Triton-usgs23-with-frame.jpg',o:'https://upload.wikimedia.org/wikipedia/commons/9/98/Triton-usgs23-with-frame.jpg',p:'https://commons.wikimedia.org/wiki/File:Triton-usgs23-with-frame.jpg',c:'NASA/Voyager 2 (mappa USGS, M. Bland)',l:'CC BY 4.0'},
+ caronte:{u:'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0e/Charon_in_True_Color_-_High-Res.png/1280px-Charon_in_True_Color_-_High-Res.png',o:'https://upload.wikimedia.org/wikipedia/commons/0/0e/Charon_in_True_Color_-_High-Res.png',p:'https://commons.wikimedia.org/wiki/File:Charon_in_True_Color_-_High-Res.png',c:'NASA/JHU-APL/SwRI/A. Parker (New Horizons)',l:'Public domain'}
+};
+
+/* ==========================================================================
+   DATI DEI CORPI CELESTI
+   Valori fisici: NASA Planetary Fact Sheet / NSSDCA; elementi orbitali:
+   JPL "Approximate Positions of the Planets" (epocha J2000, angoli in gradi,
+   a in UA, P in giorni). Per i pianeti nani e gli asteroidi nominativi gli
+   elementi sono approssimati. rot.ore = giorno siderale (negativo = rotazione
+   retrograda nel dataset NASA; nel 3D il senso retrogrado è dato
+   dall'obliquità > 90°). tex = configurazione texture procedurale.
+   ========================================================================== */
+const CORPI = [
+
+// ---------------------------------------------------------------- IL SOLE
+{
+  id:'sole', nome:'Sole', tipo:'Stella — tipo spettrale G2V',
+  raggioKm:696340, coloreOrbita:0xffc855,
+  rot:{ore:609.1, obl:7.25},
+  tex:{granulo:true}, texUrl:'2k_sun.jpg', img:'sole',
+  did:'Il Sole in luce bianca — composizione da osservazioni terrestri.',
+  desc:`Il Sole è una stella di tipo spettrale G2V e contiene il 99,86% della massa dell'intero sistema. Nel suo nucleo, a circa 15 milioni di °C, l'idrogeno fonde in elio e produce l'energia che illumina e riscalda tutti i pianeti. La fotosfera — lo "strato visibile" del Sole — è a circa 5.505 °C. La sua attività segue un ciclo di undici anni, punteggiato da macchie, eruzioni solari ed espulsioni di massa.`,
+  curiosita:[
+    'Non è immobile: ruota su se stesso con rotazione differenziale — l\'equatore compie un giro in ~25,4 giorni, i poli in ~34.',
+    'Al suo interno ci starebbero circa 1,3 milioni di Terre.',
+    'Ogni secondo fonde circa 600 milioni di tonnellate di idrogeno.',
+    'Alla Terra la luce impiega 8 minuti e 20 secondi per arrivare.',
+    'Le macchie solari sono zone più fredde (~3.800 °C) e magneticamente intense.'
+  ],
+  campi:{
+    massa:'1,989 × 10³⁰ kg', diametro:'1.392.700 km', gravita:'274 m/s²',
+    densita:'1,41 g/cm³ (media)', temp:'5.505 °C (fotosfera) · ~15 mln °C (nucleo)',
+    giorno:'~25,4 giorni (equatore)', anno:'—', eta:'~4,6 miliardi di anni',
+    distanza:'— (è il centro del sistema)', velocita:'—', ecc:'—', incl:'—', obl:'7,25°',
+    atm:'73,5% idrogeno, 24,9% elio, 1,6% elementi pesanti',
+    lune:'8 pianeti, 5 pianeti nani e centinaia di satelliti'
+  },
+  lune:[]
+},
+
+// ---------------------------------------------------------------- MERURIO
+{
+  id:'mercurio', nome:'Mercurio', tipo:'Pianeta terrestre',
+  raggioKm:2439.7, coloreOrbita:0xb0a79b,
+  el:{a:0.38709927, e:0.20563593, i:7.00497902, node:48.33167563, peri:77.45645, L:252.25084, P:87.9691},
+  rot:{ore:1407.6, obl:0.03},
+  tex:{base:'#9c8e82', base2:'#7a6f66', crateri:140},
+  texUrl:'2k_mercury.jpg', img:'mercurio',
+  did:'Mercurio a colori reali — sonda MESSENGER (PIA11364).',
+  desc:`Mercurio è il pianeta più piccolo e il più vicino al Sole, e il secondo più denso dopo la Terra. La sua superficie craterata ricorda quella della Luna, perché è geologicamente quasi fermo e privo di una vera atmosfera. Le temperature oscillano in modo estremo: fino a 430 °C di giorno e anche −180 °C di notte. Un anno dura solo 88 giorni terrestri, ma la rotazione lentissima fa sì che il giorno solare duri 176 giorni.`,
+  curiosita:[
+    'Il nucleo di ferro occupa circa l\'85% del raggio del pianeta.',
+    'Un giorno solare mercuriano dura esattamente due anni mercuriani.',
+    'Nei crateri polari permanentemente in ombra esistono ghiacci d\'acqua.',
+    'Ha la velocità orbitale più elevata del sistema: 47,9 km/s.'
+  ],
+  campi:{
+    massa:'0,330 × 10²⁴ kg', diametro:'4.879 km', gravita:'3,7 m/s²',
+    densita:'5,43 g/cm³', temp:'167 °C (media) · da 430 °C a −180 °C',
+    giorno:'1.407,6 h (58,6 giorni terrestri)', anno:'88,0 giorni (0,24 anni)',
+    distanza:'57,9 mln km (0,387 UA)', velocita:'47,9 km/s',
+    ecc:'0,206', incl:'7,0°', obl:'0,03°',
+    atm:'Esosfera tenue: ossigeno, sodio, idrogeno, elio, potassio', lune:'0'
+  },
+  lune:[]
+},
+
+// ---------------------------------------------------------------- VENERE
+{
+  id:'venere', nome:'Venere', tipo:'Pianeta terrestre',
+  raggioKm:6051.8, coloreOrbita:0xe6c98d,
+  el:{a:0.72333566, e:0.00677672, i:3.39467605, node:76.68069, peri:131.53298, L:181.97973, P:224.701},
+  rot:{ore:-5832.5, obl:177.4},
+  tex:{base:'#e8cda2', base2:'#d8b078', bande:['#ecd7ac','#e0c28c','#e8d0a2','#d9b880'], nBande:9, freq:2, turbolenza:true},
+  texUrl:'2k_venus_surface.jpg', img:'venere',
+  did:'Venere a colori reali — sonda Mariner 10.',
+  desc:`Venere è quasi un gemello della Terra per dimensioni e massa, ma la superficie è un inferno: 464 °C, sufficienti a fondere il piombo, sotto una pressione 92 volte superiore a quella terrestre. L'atmosfera, quasi interamente CO₂, genera un effetto serra fuori controllo. Ruota al contrario rispetto agli altri pianeti e molto lentamente: lì il Sole sorge a ovest. Le nuvole sono di acido solforico.`,
+  curiosita:[
+    'Il giorno venereo (243 giorni) è più lungo del suo anno (224,7 giorni).',
+    'La rotazione è retrograda: il Sole sorge a ovest e tramonta a est.',
+    'Le sonde Venera sopravvivevano in superficie solo per un\'ora circa.',
+    'In alta quota, sulle cime più elevate, le nuvole sono più dense e gialle.'
+  ],
+  campi:{
+    massa:'4,87 × 10²⁴ kg', diametro:'12.104 km', gravita:'8,9 m/s²',
+    densita:'5,24 g/cm³', temp:'464 °C (media superficiale)',
+    giorno:'−5.832,5 h (243 giorni, retrogrado)', anno:'224,7 giorni (0,62 anni)',
+    distanza:'108,2 mln km (0,723 UA)', velocita:'35,0 km/s',
+    ecc:'0,007', incl:'3,4°', obl:'177,4°',
+    atm:'96,5% CO₂, 3,5% N₂ · pressione 92 atm', lune:'0'
+  },
+  lune:[]
+},
+
+// ---------------------------------------------------------------- TERRA
+{
+  id:'terra', nome:'Terra', tipo:'Pianeta terrestre',
+  raggioKm:6371, coloreOrbita:0x6fa8ff,
+  el:{a:1.00000261, e:0.01671123, i:0.00001531, node:0.0, peri:102.94719, L:100.46435, P:365.256},
+  rot:{ore:23.9345, obl:23.44},
+  tex:{continente:true, nuvole:true, calotte:true},
+  texUrl:'2k_earth_daymap.jpg', img:'terra',
+  did:'La Terra vista dal meteosat Meteosat-12 (equinozio di marzo 2025).',
+  desc:`La Terra è l'unico mondo noto con la vita: il 71% della superficie è coperto da oceani d'acqua líquida. L'atmosfera ricca di ossigeno e il campo magnetico la proteggono da radiazioni e meteoriti. L'inclinazione dell'asse (23,4°) crea le stagioni. La Luna, il suo satellite, ne stabilizza l'inclinazione e genera le maree.`,
+  curiosita:[
+    'La Terra non è una sfera perfetta: è circa 43 km più larga all\'equatore che da polo a polo.',
+    'La Luna si allontana di circa 3,8 cm ogni anno.',
+    'Ci muoviamo a quasi 30 km/s intorno al Sole, ma non ce ne accorgiamo.',
+    'Il 21% dell\'ossigeno dell\'aria è un "residuo" prodotto dalla fotosintesi.'
+  ],
+  campi:{
+    massa:'5,97 × 10²⁴ kg', diametro:'12.756 km', gravita:'9,8 m/s²',
+    densita:'5,51 g/cm³', temp:'15 °C (media)',
+    giorno:'23,9 h', anno:'365,26 giorni (1 anno)',
+    distanza:'149,6 mln km (1,000 UA)', velocita:'29,8 km/s',
+    ecc:'0,017', incl:'0,0°', obl:'23,4°',
+    atm:'78% azoto, 21% ossigeno, 1% argon', lune:'1'
+  },
+  lune:[
+    {
+      id:'luna', nome:'Luna', tipo:'Satellite naturale',
+      raggioKm:1737.4, P:27.322, distKm:384400,
+      tex:{base:'#b8b4ac', crateri:120}, texUrl:'2k_moon.jpg', img:'luna',
+      did:'La Luna piena — fotografata da Gregory H. Revera.',
+      desc:`La Luna è l'unico corpo extraterrestre visitato dall'essere umano (Apollo, 1969-1972). È sincrona con la Terra: mostra sempre la stessa faccia. La sua gravità genera le maree e ne stabilizza l'inclinazione assiale, rendendo il clima terrestre relativamente stabile.`,
+      curiosita:[
+        'Si allontana dalla Terra di circa 3,8 cm l\'anno.',
+        'Le orme degli astronauti rimarranno lì per millenni: non c\'è vento.',
+        'La faccia nascosta ha una crosta più spessa e quasi nessun mare lunare.',
+        'Il suo vulcanismo è durato attivo fino a 1-3 miliardi di anni fa.'
+      ],
+      campi:{
+        distanza:'384.400 km dalla Terra', periodo:'27,32 giorni',
+        diametro:'3.475 km', scoperta:'nota sin dalla preistoria'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- MARTE
+{
+  id:'marte', nome:'Marte', tipo:'Pianeta terrestre',
+  raggioKm:3389.5, coloreOrbita:0xe07b5a,
+  el:{a:1.52371034, e:0.0933941, i:1.84969142, node:49.55953891, peri:-23.94362959, L:-4.55343205, P:686.98},
+  rot:{ore:24.6229, obl:25.19},
+  tex:{base:'#c1683f', base2:'#9c4f30', macchie:90, calotte:true},
+  texUrl:'2k_mars.jpg', img:'marte',
+  did:'Marte fotografato dal Hubble il 30 agosto 2021 (opposizione).',
+  desc:`Marte è il pianeta rosso, colorato dall'ossido di ferro del regolite. Ospita il più grande vulcano del sistema solare (Olympus Mons, ~22 km) e il sistema di canyon Valles Marineris, lungo 4.000 km. Un giorno marziano dura 24,6 ore, quasi come sulla Terra. Ai poli ci sono calotte di acqua e CO₂, e sonde come Perseverance cercano tracce di vita antica.`,
+  curiosita:[
+    'Al tramonto marziano il cielo è blu attorno al Sole.',
+    'Le tempeste di polvere possono avvolgere il pianeta intero per settimane.',
+    'Fobos orbita più veloce della rotazione marziana: da Marte appare sorgere a ovest.',
+    'In passato vi scorreva acqua liquida: deltas e letti di fiume sono ben visibili.'
+  ],
+  campi:{
+    massa:'0,642 × 10²⁴ kg', diametro:'6.792 km', gravita:'3,7 m/s²',
+    densita:'3,93 g/cm³', temp:'−65 °C (media)',
+    giorno:'24,6 h', anno:'687 giorni (1,88 anni)',
+    distanza:'228,0 mln km (1,524 UA)', velocita:'24,1 km/s',
+    ecc:'0,094', incl:'1,8°', obl:'25,2°',
+    atm:'95% CO₂, 2,8% N₂, 2% argon · pressione ~0,006 atm', lune:'2'
+  },
+  lune:[
+    {
+      id:'fobos', nome:'Fobos', tipo:'Satellite naturale (forse un asteroide catturato)',
+      raggioKm:11.27, P:0.3189, distKm:9376,
+      tex:{base:'#8a7f72', crateri:60}, img:'fobos',
+      did:'Fobos — fotografato dal Mars Reconnaissance Orbiter (2008).',
+      desc:`Fobos è il più grande dei due satelliti di Marte, un corpo irregolare forse un asteroide catturato. Orbita così vicino (9.376 km) da compiere un giro in meno di 8 ore: da Marte appare sorgere a ovest e tramontare a est. Ogni anno si avvicina di ~2 cm e fra ~50 milioni di anni si spezzerà in anelli o si schianterà su Marte.`,
+      curiosita:[
+        'È coperto dal cratere Stickney, ~9 km di diametro.',
+        'Si sta disintegrando: fra ~50 milioni di anni formerà un anello o cadrà.',
+        'È uno dei corpi più scuri del sistema solare (albedo ~6%).'
+      ],
+      campi:{
+        distanza:'9.376 km da Marte', periodo:'0,32 giorni (7 h 39 min)',
+        diametro:'~22,2 km', scoperta:'Asaph Hall, 1877'
+      }
+    },
+    {
+      id:'deimos', nome:'Deimos', tipo:'Satellite naturale',
+      raggioKm:6.2, P:1.2624, distKm:23463,
+      tex:{base:'#97908a', crateri:45}, img:'deimos',
+      did:'Deimos — fotografato dal Mars Reconnaissance Orbiter (2009).',
+      desc:`Deimos è il satellite più piccolo e più esterno di Marte, un corpo polveroso e craterico, forse un asteroide catturato dalla gravità marziana. Orbita in 30,3 ore e da Marte appare come una stella luminosa che tramonta a est.`,
+      curiosita:[
+        'Il cratere più grande (Swift) ha circa la metà del diametro di Deimos.',
+        'È ricoperto da uno strato di regolite di metri di spessore.',
+        'Il suo nome greco significa "paura" o "terrore", come il fratello Fobos.'
+      ],
+      campi:{
+        distanza:'23.463 km da Marte', periodo:'1,26 giorni (30,3 ore)',
+        diametro:'~12,4 km', scoperta:'Asaph Hall, 1877'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- GIOVE
+{
+  id:'giove', nome:'Giove', tipo:'Pianeta gigante gassoso',
+  raggioKm:69911, coloreOrbita:0xd9b48f,
+  el:{a:5.202887, e:0.04838624, i:1.30439695, node:100.47390909, peri:14.72847983, L:34.39644051, P:4332.589},
+  rot:{ore:9.925, obl:3.13},
+  tex:{bande:['#d8b98e','#f0e6d2','#c69c6d','#e8d9bd','#b98a5e','#efe3c8'], nBande:13, freq:3, turbolenza:true, macchiaRossa:true},
+  texUrl:'2k_jupiter.jpg', img:'giove',
+  did:'Giove — campagna OPAL 2024 del Hubble (NASA/ESA).',
+  desc:`Giove è il gigante del sistema: ha più del doppio della massa di tutti gli altri pianeti insieme. È un gigante gassoso senza superficie solida, con bande di nubi e la Grande Macchia Rossa, una tempesta osservata dal 1830. Il suo campo magnetico è il più potente del sistema solare. Galileo scoprì le quattro lune più grandi nel 1610; oggi se ne conoscono 95.`,
+  curiosita:[
+    'Ruota in meno di 10 ore: la rotazione lo deforma visibilmente.',
+    'Io è il corpo più vulcanico del sistema solare.',
+    'L\'oceano di Europa potrebbe contenere più acqua di tutti gli oceani terrestri.',
+    'Le sue fasce di radiazioni sono letali per sonde non schermate.'
+  ],
+  campi:{
+    massa:'1.898 × 10²⁴ kg', diametro:'142.984 km', gravita:'23,1 m/s²',
+    densita:'1,33 g/cm³', temp:'−110 °C (cime delle nubi)',
+    giorno:'9,9 h (il più veloce tra i pianeti)', anno:'4.331 giorni (11,86 anni)',
+    distanza:'778,5 mln km (5,204 UA)', velocita:'13,1 km/s',
+    ecc:'0,049', incl:'1,3°', obl:'3,1°',
+    atm:'90% idrogeno, 10% elio, tracce di metano e ammoniaca', lune:'95 note'
+  },
+  lune:[
+    {
+      id:'io', nome:'Io', tipo:'Satellite galileiano',
+      raggioKm:1821.6, P:1.769, distKm:421700,
+      tex:{base:'#ded08f', vulcani:true}, img:'io',
+      did:'Io a colori naturali — sonda Galileo (PIA02308).',
+      desc:`Io è il corpo più vulcanico del sistema solare: oltre 400 vulcani attivi. Le eruzioni di zolfo colorano la superficie di giallo, arancio e bianco. È scaldato dalle maree di Giove, che lo deformano continuamente.`,
+      curiosita:[
+        'Alcune eruzioni sono alte centinaia di chilometri.',
+        'Non ci sono crateri d\'impatto: la superficie si rinnova.',
+        'È quasi grande come la Luna.'
+      ],
+      campi:{
+        distanza:'421.700 km da Giove', periodo:'1,77 giorni',
+        diametro:'3.643 km', scoperta:'Galileo Galilei, 1610'
+      }
+    },
+    {
+      id:'europa', nome:'Europa', tipo:'Satellite galileiano',
+      raggioKm:1560.8, P:3.551, distKm:671034,
+      tex:{base:'#d8cbb8', lineae:true}, img:'europa',
+      did:'Europa — Juno, perigeo 45 (NASA/JPL-Caltech/SwRI/MSSS/K. Gill).',
+      desc:`Europa ha una superficie di ghiaccio liscissima, solcata da striature scure chiamate lineae. Sotto il ghiaccio c'è un oceano salato, forse profondo più di 100 km. Potrebbe contenere più acqua di tutti gli oceani terrestri. La missione ESA Juice lo studierà negli anni 2030.`,
+      curiosita:[
+        'Il Hubble ha rilevato geyser di vapore acqueo.',
+        'La superficie è giovane: si rinnova per criovulcanismo.',
+        'Le lineae sono fessure della crosta ghiacciata.'
+      ],
+      campi:{
+        distanza:'671.034 km da Giove', periodo:'3,55 giorni',
+        diametro:'3.122 km', scoperta:'Galileo Galilei, 1610'
+      }
+    },
+    {
+      id:'ganimede', nome:'Ganimede', tipo:'Satellite galileiano',
+      raggioKm:2634.1, P:7.155, distKm:1070412,
+      tex:{base:'#a89880', macchie:70, crateri:50}, img:'ganimede',
+      did:'Ganimede — composito Juno, perigeo 34 (NASA/JPL-Caltech/SwRI/MSSS/K. Gill).',
+      desc:`Ganimede è il satellite più grande del sistema solare, più grande di Mercurio. Ha un campo magnetico proprio e un'atmosfera sottilissima a base di ossigeno. La superficie alterna regioni antiche crateriche a zone più giovani e striate.`,
+      curiosita:[
+        'È l\'unico satellite con un campo magnetico proprio.',
+        'È più grande di Mercurio ma ne ha circa la metà della massa.',
+        'Potrebbe avere oceani sotterranei sovrapposti.'
+      ],
+      campi:{
+        distanza:'1.070.412 km da Giove', periodo:'7,15 giorni',
+        diametro:'5.268 km', scoperta:'Galileo Galilei, 1610'
+      }
+    },
+    {
+      id:'callisto', nome:'Callisto', tipo:'Satellite galileiano',
+      raggioKm:2410.3, P:16.689, distKm:1882709,
+      tex:{base:'#787068', crateri:130}, img:'callisto',
+      did:'Callisto — Voyager 2 (elaborazione zelario12).',
+      desc:`Callisto è il corpo più craterizzato del sistema solare: la superficie antica registra impatti di 4 miliardi di anni. È il satellite più esterno dei quattro grandi. Riceve poche radiazioni, il che lo rende interessante per future esplorazioni.`,
+      curiosita:[
+        'È composto per una gran parte di ghiaccio d\'acqua.',
+        'Potrebbe avere un oceano sotterraneo.',
+        'Le radiazioni sono blande: sito ideale per una base.'
+      ],
+      campi:{
+        distanza:'1.882.709 km da Giove', periodo:'16,69 giorni',
+        diametro:'4.821 km', scoperta:'Galileo Galilei, 1610'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- SATURNO
+{
+  id:'saturno', nome:'Saturno', tipo:'Pianeta gigante gassoso',
+  raggioKm:58232, coloreOrbita:0xe8d49b,
+  el:{a:9.53667594, e:0.05386179, i:2.48599187, node:113.66242448, peri:92.59887831, L:49.95424423, P:10759.22},
+  rot:{ore:10.656, obl:26.73},
+  tex:{bande:['#e8d9ae','#f2e8cc','#dcc998','#efe2bd','#d4bf8d','#f5ecd4'], nBande:11, freq:2, turbolenza:true},
+  texUrl:'2k_saturn.jpg', img:'saturno', anelli:true,
+  did:'Saturno e gli anelli — Cassini (NASA/JPL-Caltech/SSI).',
+  desc:`Saturno è famoso per i suoi anelli: un disco di ghiaccio e roccia largo 280.000 km ma spesso meno di un chilometro. È il pianeta meno denso: galleggerebbe sull'acqua. Al polo nord c'è un ciclone esagonale perpetuo. È il pianeta con più lune note: 274.`,
+  curiosita:[
+    'La densità media (0,687 g/cm³) è inferiore a quella dell\'acqua.',
+    'Al polo nord c\'è un ciclone esagonale perpetuo.',
+    'Titano ha mari di metano liquido ed Encelado geyser d\'acqua.',
+    'Cassini si è conclusa nel 2017 tuffandosi volutamente in Saturno.'
+  ],
+  campi:{
+    massa:'568 × 10²⁴ kg', diametro:'120.536 km', gravita:'9,0 m/s²',
+    densita:'0,687 g/cm³ (minore di quella dell\'acqua)', temp:'−140 °C (media)',
+    giorno:'10,7 h', anno:'10.747 giorni (29,4 anni)',
+    distanza:'2.867,0 mln km (9,55 UA)', velocita:'9,7 km/s',
+    ecc:'0,057', incl:'2,5°', obl:'26,7°',
+    atm:'96% idrogeno, 3% elio, tracce di metano e ammoniaca', lune:'274 note'
+  },
+  lune:[
+    {
+      id:'mimas', nome:'Mimas', tipo:'Satellite',
+      raggioKm:198.2, P:0.942, distKm:185540,
+      tex:{base:'#b0aca4', crateri:70, cratereGrande:true}, img:'mimas',
+      did:'Mimas — Cassini (NASA/JPL/SSI).',
+      desc:`Mimas è un piccolo mondo di ghiaccio coperto di crateri. Il cratere Herschel è largo quasi un terzo del diametro del satellite. Per questo Mimas sembra la "Morte Star" di Star Wars.`,
+      curiosita:[
+        'Il cratere Herschel ha un picco centrale alto come una montagna.',
+        'Orbita in meno di un giorno (22,6 ore).',
+        'Studi recenti suggeriscono la presenza di un oceano sotterraneo.'
+      ],
+      campi:{
+        distanza:'185.540 km da Saturno', periodo:'0,94 giorni (22,6 ore)',
+        diametro:'396 km', scoperta:'William Herschel, 1789'
+      }
+    },
+    {
+      id:'encelado', nome:'Encelado', tipo:'Satellite',
+      raggioKm:252.1, P:1.37, distKm:238040,
+      tex:{base:'#eef2f4', stripes:true}, img:'encelado',
+      did:'Encelado in avvicinamento — Cassini (NASA/JPL, PIA17202).',
+      desc:`Encelado è il corpo più riflettente del sistema solare: la superficie di ghiaccio fresco riflette il 90% della luce. Al polo sud escono geyser di vapore e sali. Sono alimentati da un oceano globale sotterraneo: Encelado è tra i mondi più promettenti per la vita.`,
+      curiosita:[
+        'I geyser espellono vapore a oltre 700 km/h.',
+        'Alimenta l\'anello E di Saturno.',
+        'Ha acqua liquida, energia chimica ed elementi: ingredienti per la vita.'
+      ],
+      campi:{
+        distanza:'238.040 km da Saturno', periodo:'1,37 giorni (32,9 ore)',
+        diametro:'504 km', scoperta:'William Herschel, 1789'
+      }
+    },
+    {
+      id:'rea', nome:'Rea', tipo:'Satellite',
+      raggioKm:763.8, P:4.528, distKm:527108,
+      tex:{base:'#b8b4ae', crateri:100}, img:'rea',
+      did:'Rea — Cassini (NASA/JPL/SSI, PIA07763).',
+      desc:`Rea è il secondo satellite più grande di Saturno. È un mondo di ghiaccio e roccia, pesantemente craterizzato e privo di atmosfera. La sua superficie è satura di crateri antichi.`,
+      curiosita:[
+        'La densità indica una forte presenza di ghiaccio d\'acqua.',
+        'Le immagini di Cassini mostrano crateri su entrambi gli emisferi.'
+      ],
+      campi:{
+        distanza:'527.108 km da Saturno', periodo:'4,53 giorni',
+        diametro:'1.527 km', scoperta:'Giovanni Domenico Cassini, 1672'
+      }
+    },
+    {
+      id:'titan', nome:'Titano', tipo:'Satellite',
+      raggioKm:2574.7, P:15.945, distKm:1221870,
+      tex:{base:'#e0a95e', bande:['#e2ac62','#d99f52','#e6b268','#d69a4e'], nBande:7, freq:2, turbolenza:true}, img:'titan',
+      did:'Titano a colori reali — Cassini (NASA/JPL-Caltech/SSI/K. Gill).',
+      desc:`Titano è più grande di Mercurio ed è l'unico satellite con un'atmosfera densa, a base di azoto come la Terra. Piove metano che riempie mari e laghi ai poli. La sonda Huygens vi atterrò nel 2005, la prima in un mondo esterno.`,
+      curiosita:[
+        'Huygens atterrò nel 2005.',
+        'Ha mari e laghi di metano liquido.',
+        'Piove metano dai cieli arancio.',
+        'È più grande di Mercurio.'
+      ],
+      campi:{
+        distanza:'1.221.870 km da Saturno', periodo:'15,95 giorni',
+        diametro:'5.150 km', scoperta:'Christiaan Huygens, 1655'
+      }
+    },
+    {
+      id:'giapeto', nome:'Giapeto', tipo:'Satellite',
+      raggioKm:734.5, P:79.32, distKm:3560820,
+      tex:{base:'#9a8f82', doppio:true, crateri:60}, img:'giapeto',
+      did:'Giapeto a colori reali — Cassini (NASA).',
+      desc:`Giapeto ha una faccia bicolore: chiara da un lato, scura dall'altro. La polvere scura è materiale organico. Ha una cresta equatoriale unica nel sistema solare.`,
+      curiosita:[
+        'La faccia è bicolore: chiara da un lato, scura dall\'altro.',
+        'La cresta equatoriale è alta decine di chilometri.',
+        'Orbita in 79 giorni, la luna più lontana delle principali.'
+      ],
+      campi:{
+        distanza:'3.560.820 km da Saturno', periodo:'79,3 giorni',
+        diametro:'1.469 km', scoperta:'Giovanni Domenico Cassini, 1671'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- URANO
+{
+  id:'urano', nome:'Urano', tipo:'Pianeta gigante di ghiaccio',
+  raggioKm:25362, coloreOrbita:0x8fd4d9,
+  el:{a:19.18916464, e:0.04725744, i:0.77263783, node:74.01692503, peri:170.9542763, L:313.23810451, P:30685.4},
+  rot:{ore:-17.24, obl:97.77},
+  tex:{base:'#9fd6d9', base2:'#7fc4cc', bande:['#a4d9db','#93cfd4','#aadde0','#8cc8ce'], nBande:7, freq:2, turbolenza:true},
+  texUrl:'2k_uranus.jpg', img:'urano',
+  did:'Urano — Voyager 2 (colore calibrato).',
+  desc:`Urano è un gigante di ghiaccio con l'asse ruotato di 97,8°: orbita sdraiato, come una biglia. Ogni polo riceve 42 anni di luce e 42 di buio. Fu scoperto da Herschel nel 1781 e visitato solo dalla Voyager 2 (1986).`,
+  curiosita:[
+    'È il pianeta con la temperatura minima registrata: −224 °C.',
+    'Le lune prendono il nome da personaggi di Shakespeare e Pope.',
+    'Ha anelli sottili e scuri, scoperti nel 1977.',
+    'Ogni stagione dura circa 21 anni terrestri.'
+  ],
+  campi:{
+    massa:'86,8 × 10²⁴ kg', diametro:'51.118 km', gravita:'8,7 m/s²',
+    densita:'1,27 g/cm³', temp:'−195 °C (media) · minimo −224 °C',
+    giorno:'−17,2 h (retrogrado)', anno:'30.589 giorni (84 anni)',
+    distanza:'4.515,0 mln km (19,19 UA)', velocita:'6,8 km/s',
+    ecc:'0,046', incl:'0,8°', obl:'97,8°',
+    atm:'Idrogeno, elio e metano (dà il colore azzurro)', lune:'28 note'
+  },
+  lune:[
+    {
+      id:'miranda', nome:'Miranda', tipo:'Satellite',
+      raggioKm:235.8, P:1.413, distKm:129390,
+      tex:{base:'#c8c4bc', macchie:60, crateri:40}, img:'miranda',
+      did:'Miranda — mosaico Voyager 2 (elab. zelario12).',
+      desc:`Miranda è il più piccolo dei cinque satelliti principali di Urano. Ha le scarpate più alte del sistema solare: Verona Rupes, alta circa 20 km.`,
+      curiosita:[
+        'Le sue scarpate superano i 20 km di dislivello.',
+        'La superficie è un mosaico di blocchi e scarpate.',
+        'Fu visto solo dalla Voyager 2 nel 1986.'
+      ],
+      campi:{
+        distanza:'129.390 km da Urano', periodo:'1,41 giorni',
+        diametro:'471 km', scoperta:'Gerard Kuiper, 1948'
+      }
+    },
+    {
+      id:'ariel', nome:'Ariel', tipo:'Satellite',
+      raggioKm:578.9, P:2.52, distKm:190900,
+      tex:{base:'#c4c0b8', crateri:60}, img:'ariel',
+      did:'Ariel — Voyager 2 (elab. K. Gill).',
+      desc:`Ariel è il satellite più brillante dei cinque principali di Urano. Ha la superficie con meno crateri: si è rinnovata di recente.`,
+      curiosita:[
+        'Ha la superficie più giovane: pochi crateri.',
+        'È composto per metà di roccia e metà di ghiaccio.',
+        'Fu scoperto da Lassell nel 1851.'
+      ],
+      campi:{
+        distanza:'190.900 km da Urano', periodo:'2,52 giorni',
+        diametro:'1.158 km', scoperta:'William Lassell, 1851'
+      }
+    },
+    {
+      id:'umbriel', nome:'Umbriel', tipo:'Satellite',
+      raggioKm:584.7, P:4.144, distKm:266000,
+      tex:{base:'#68645e', crateri:80}, img:'umbriel',
+      did:'Umbriel — Voyager 2 (NASA/JPL, PIA00040).',
+      desc:`Umbriel è il satellite più scuro di Urano: il suo albedo è bassissimo. La superficie è antica e riccamente craterizzata.`,
+      curiosita:[
+        'È uno dei corpi più scuri del sistema solare.',
+        'Non mostra alcuna attività geologica.',
+        'Fu scoperto da Lassell nel 1851.'
+      ],
+      campi:{
+        distanza:'266.000 km da Urano', periodo:'4,14 giorni',
+        diametro:'1.169 km', scoperta:'William Lassell, 1851'
+      }
+    },
+    {
+      id:'titania', nome:'Titania', tipo:'Satellite',
+      raggioKm:788.4, P:8.706, distKm:435910,
+      tex:{base:'#b0a898', crateri:70}, img:'titania',
+      did:'Titania — Voyager 2 (elab. zelario12).',
+      desc:`Titania è il satellite più grande di Urano, con 1.578 km di diametro. Ha una superficie craterica con grandi faglie.`,
+      curiosita:[
+        'È il ottavo satellite più grande del sistema solare.',
+        'Potrebbe avere un oceano sotterraneo.',
+        'Prende il nome dalla regina delle fate di Shakespeare.'
+      ],
+      campi:{
+        distanza:'435.910 km da Urano', periodo:'8,71 giorni',
+        diametro:'1.578 km', scoperta:'William Herschel, 1787'
+      }
+    },
+    {
+      id:'oberon', nome:'Oberon', tipo:'Satellite',
+      raggioKm:761.4, P:13.463, distKm:583520,
+      tex:{base:'#a09488', crateri:75}, img:'oberon',
+      did:'Oberon — Voyager 2 (elab. K. Gill).',
+      desc:`Oberon è il satellite più esterno dei cinque principali di Urano. È il più antico: la sua superficie è satura di crateri.`,
+      curiosita:[
+        'Orbita così lontano che ci vogliono 13,5 giorni.',
+        'Voyager 2 lo fotografò nel 1986.',
+        'Potrebbe avere un oceano sotterraneo.'
+      ],
+      campi:{
+        distanza:'583.520 km da Urano', periodo:'13,46 giorni',
+        diametro:'1.523 km', scoperta:'William Herschel, 1787'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- NETTUNO
+{
+  id:'nettuno', nome:'Nettuno', tipo:'Pianeta gigante di ghiaccio',
+  raggioKm:24622, coloreOrbita:0x5a7fe8,
+  el:{a:30.06992276, e:0.00859048, i:1.77004347, node:131.78422574, peri:44.96476227, L:-55.12002969, P:60189},
+  rot:{ore:16.11, obl:28.32},
+  tex:{base:'#4a6fe0', base2:'#3a56b8', bande:['#4d72e2','#4166d2','#5578e6','#3d5cc0'], nBande:6, freq:2, turbolenza:true},
+  texUrl:'2k_neptune.jpg', img:'nettuno',
+  did:'Nettuno — Voyager 2 (colore calibrato).',
+  desc:`Nettuno è il pianeta più distante: fu scoperto nel 1846 grazie ai calcoli di Le Verrier, prima di essere osservato. È un gigante di ghiaccio ventoso, con i venti più rapidi del sistema solare. Ha 16 lune; la più grande, Tritone, orbita in senso retrogrado.`,
+  curiosita:[
+    'La sua posizione fu calcolata matematicamente prima dell\'osservazione.',
+    'I venti superano i 2.000 km/h, i più rapidi conosciuti.',
+    'Un anno nettuniano dura 165 anni terrestri.',
+    'La Grande Macchia Scura del 1989 era grande quanto la Terra.'
+  ],
+  campi:{
+    massa:'102 × 10²⁴ kg', diametro:'49.528 km', gravita:'11,0 m/s²',
+    densita:'1,64 g/cm³', temp:'−200 °C (media)',
+    giorno:'16,1 h', anno:'59.800 giorni (164,8 anni)',
+    distanza:'5.906,4 mln km (30,07 UA)', velocita:'5,4 km/s',
+    ecc:'0,010', incl:'1,8°', obl:'28,3°',
+    atm:'Idrogeno, elio e metano', lune:'16 note'
+  },
+  lune:[
+    {
+      id:'tritone', nome:'Tritone', tipo:'Satellite (catturato)',
+      raggioKm:1353.4, P:-5.877, distKm:354759,
+      tex:{base:'#d8b49e', macchie:50}, img:'tritone',
+      did:'Tritone — Voyager 2 (mappa USGS, M. Bland).',
+      desc:`Tritone orbita in senso retrogrado: è probabilmente un oggetto della fascia di Kuiper catturato da Nettuno. Ha geyser di azoto e una superficie ghiacciata giovane. È il satellite più massiccio di Nettuno.`,
+      curiosita:[
+        'Orbita al contrario della rotazione di Nettuno.',
+        'Ha geyser di azoto attivo.',
+        'Un giorno si spezzerà in un anello.'
+      ],
+      campi:{
+        distanza:'354.759 km da Nettuno', periodo:'−5,88 giorni (retrogrado)',
+        diametro:'2.707 km', scoperta:'William Lassell, 1846'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- CERERE
+{
+  id:'cerere', nome:'Cerere', tipo:'Pianeta nano — fascia principale',
+  raggioKm:473, coloreOrbita:0xa89888,
+  el:{a:2.7675, e:0.0758, i:10.59, node:80.33, peri:153.9, L:95.99, P:1681.6},
+  rot:{ore:9.074, obl:4.0},
+  tex:{base:'#9a8d7f', crateri:90, macchieChiaro:true}, img:'cerere',
+  did:'Cerere — cratere Haulani, sonda Dawn (NASA).',
+  desc:`Cerere è il corpo più massiccio della fascia principale e dal 2006 è un pianeta nano. Contiene circa un terzo della massa della fascia. La sonda Dawn lo ha fotografato dal 2015 al 2018.`,
+  curiosita:[
+    'Le macchie chiare di Occator sono carbonati di sodio.',
+    'Dawn fu il primo a orbitare due pianeti nano.',
+    'Potrebbe avere un oceano sotterraneo a 40 km di profondità.'
+  ],
+  campi:{
+    massa:'9,4 × 10²⁰ kg', diametro:'940 km', gravita:'0,28 m/s²',
+    densita:'2,16 g/cm³', temp:'−105 °C (media)',
+    giorno:'9,07 h', anno:'1.682 giorni (4,6 anni)',
+    distanza:'413,7 mln km (2,77 UA)', velocita:'17,9 km/s',
+    ecc:'0,076', incl:'10,6°', obl:'4°',
+    atm:'Debole vapore d\'acqua', lune:'nessuna'
+  }
+},
+
+// ---------------------------------------------------------------- PLUTONE
+{
+  id:'plutone', nome:'Plutone', tipo:'Pianeta nano — fascia di Kuiper',
+  raggioKm:1188.3, coloreOrbita:0xc8a890,
+  el:{a:39.482, e:0.2488, i:17.16, node:110.30, peri:224.07, L:238.93, P:90560},
+  rot:{ore:153.29, obl:122.5},
+  tex:{base:'#d8b89e', macchie:70, cratereGrande:true}, img:'plutone',
+  did:'Plutone — New Horizons (NASA/APL/SWRI).',
+  desc:`Plutone è il pianeta nano più noto, con la sua faccia a cuore: la glaciazione Sputnik Planitia, larga 2.000 km. La sua orbita è molto ellittica e inclinata, e incrocia quella di Nettuno. Ha cinque lune; la più grande, Caronte, è metà delle sue dimensioni.`,
+  curiosita:[
+    'Il "cuore" di Plutone è un ghiacciaio di azoto che si muove.',
+    'Plutone e Caronte orbitano attorno a un punto esterno a entrambi.',
+    'Un giorno plutoniano dura 6,4 giorni terrestri.',
+    'Nel 2015 New Horizons lo ha visitato dopo 9,5 anni di viaggio.'
+  ],
+  campi:{
+    massa:'13,1 × 10²¹ kg', diametro:'2.377 km', gravita:'0,62 m/s²',
+    densita:'1,86 g/cm³', temp:'−229 °C (media)',
+    giorno:'6,40 giorni', anno:'90.560 giorni (248 anni)',
+    distanza:'5.906,4 mln km (39,48 UA)', velocita:'4,7 km/s',
+    ecc:'0,249', incl:'17,2°', obl:'122,5°',
+    atm:'Azoto e metano, gelati in superficie', lune:'5'
+  },
+  lune:[
+    {
+      id:'caronte', nome:'Caronte', tipo:'Satellite',
+      raggioKm:606, P:6.387, distKm:19591,
+      tex:{base:'#a09488', macchie:40}, img:'caronte',
+      did:'Caronte — New Horizons (NASA/APL/SWRI).',
+      desc:`Caronte è così grande rispetto a Plutone che il sistema viene spesso definito un pianeta nano binario. Ha un grande canyon equatoriale, SR1, lungo oltre 3.000 km.`,
+      curiosita:[
+        'Il 19% della massa del sistema Plutone-Caronte.',
+        'Ha una calotta polare scura, detta Mordor Macula.',
+        'Fu scoperto da Christy nel 1978.'
+      ],
+      campi:{
+        distanza:'19.591 km da Plutone', periodo:'6,39 giorni (sincrono)',
+        diametro:'1.212 km', scoperta:'James Christy, 1978'
+      }
+    }
+  ]
+},
+
+// ---------------------------------------------------------------- HAUMEA
+{
+  id:'haumea', nome:'Haumea', tipo:'Pianeta nano — fascia di Kuiper',
+  raggioKm:816, coloreOrbita:0xb0c0c8,
+  el:{a:43.11, e:0.191, i:28.2, node:122.4, peri:239.3, L:225.5, P:103700},
+  rot:{ore:3.915, obl:0},
+  tex:{base:'#c8ccd0', macchie:30}, img:'haumea',
+  did:'Haumea — elaborazione da occultazioni stellari.',
+  desc:`Haumea ha la forma di un ellissoide: ruota su se stesso in meno di 4 ore e si è allungato come una palla da rugby. Ha due lune, Hiʻiaka e Namaka, e un anello. Prende il nome dalla dea hawaiana della fertilità.`,
+  curiosita:[
+    'Un giorno dura meno di 4 ore: il record tra i pianeti nano.',
+    'La sua rotazione rapidissima l\'ha deformato.',
+    'Ha scoperto nel 2017 il primo anello di un pianeta nano oltre Nettuno.'
+  ],
+  campi:{
+    massa:'4,0 × 10²¹ kg', diametro:'~1.632 × 1.074 km', gravita:'~0,4 m/s²',
+    densita:'~2,0 g/cm³', temp:'−241 °C (media)',
+    giorno:'3,92 h', anno:'103.700 giorni (284 anni)',
+    distanza:'6.449 mln km (43,1 UA)', velocita:'4,5 km/s',
+    ecc:'0,191', incl:'28,2°', obl:'~0°',
+    atm:'Nessuna nota', lune:'2'
+  }
+},
+
+// ---------------------------------------------------------------- MAKEMAKE
+{
+  id:'makemake', nome:'Makemake', tipo:'Pianeta nano — fascia di Kuiper',
+  raggioKm:715, coloreOrbita:0xc0a890,
+  el:{a:45.43, e:0.159, i:29.0, node:79.3, peri:294.6, L:166.0, P:112100},
+  rot:{ore:22.8, obl:0},
+  tex:{base:'#c4b0a0', macchie:40}, img:'makemake',
+  did:'Makemake — Hubble (NASA/ESA, M. Brown).',
+  desc:`Makemake è il secondo corpo più massiccio scoperto nella fascia di Kuiper, dopo Eris. La sua superficie è coperta di metano ghiacciato ed è molto riflettente. Non ha atmosfera significativa e una luna, S/Mk 2015 (1), è stata individuata dal Hubble.`,
+  curiosita:[
+    'Prende il nome dal dio degli isolani Rapa Nui.',
+    'La sua superficie è coperta di metano ghiacciato.',
+    'È stato scoperto nel 2005, insieme a Eris.'
+  ],
+  campi:{
+    massa:'~3,1 × 10²¹ kg', diametro:'~1.430 km', gravita:'~0,5 m/s²',
+    densita:'~1,7 g/cm³', temp:'−239 °C (media)',
+    giorno:'22,5 h', anno:'112.100 giorni (307 anni)',
+    distanza:'6.797 mln km (45,4 UA)', velocita:'4,4 km/s',
+    ecc:'0,159', incl:'29,0°', obl:'~0°',
+    atm:'Nessuna nota', lune:'1'
+  }
+},
+
+// ---------------------------------------------------------------- Eride
+{
+  id:'eride', nome:'Eris', tipo:'Pianeta nano — disco disperso',
+  raggioKm:1163, coloreOrbita:0xd0d0d8,
+  el:{a:67.78, e:0.4407, i:44.04, node:35.9, peri:151.6, L:205.99, P:203830},
+  rot:{ore:378.3, obl:0},
+  tex:{base:'#d8d8e0', macchie:30}, img:'eride',
+  did:'Eris — JWST NIRCam (NASA/ESA/CSA, elabor. M. Brown).',
+  desc:`Eris è il pianeta nano più massiccio conosciuto, circa 27% più massiccio di Plutone. Ha un\'orbita molto ellittica e inclinata, che lo porta lontano dal Sole. La sua luna è Dysnomia. Il JWST nel 2023 lo ha fotografato per la prima volta così lontano.`,
+  curiosita:[
+    'Il suo anno dura circa 558 anni terrestri.',
+    'Fu la sua scoperta a portare Plutone a essere riclassificato.',
+    'Il nome viene dalla dea greca della discordia.'
+  ],
+  campi:{
+    massa:'16,5 × 10²¹ kg', diametro:'2.326 km', gravita:'0,83 m/s²',
+    densita:'2,5 g/cm³', temp:'−231 °C (media)',
+    giorno:'15,8 giorni', anno:'203.830 giorni (558 anni)',
+    distanza:'10.120 mln km (67,8 UA)', velocita:'3,4 km/s',
+    ecc:'0,441', incl:'44,0°', obl:'~0°',
+    atm:'Nessuna nota', lune:'1 (Dysnomia)'
+  }
+},
+
+// ---------------------------------------------------------------- VESTA
+{
+  id:'vesta', nome:'Vesta', tipo:'Asteroide — fascia principale',
+  raggioKm:263, coloreOrbita:0x988878,
+  el:{a:2.362, e:0.089, i:7.14, node:103.7, peri:151.2, L:201.6, P:1325},
+  rot:{ore:5.34, obl:29},
+  tex:{base:'#8a8078', crateri:80}, img:'vesta',
+  did:'Vesta a colori naturali — Dawn (NASA/JPL/MPS/DLR/IDA).',
+  desc:`Vesta è il quarto corpo più massiccio della fascia principale ed è l'unico asteroide visibile a occhio nudo dalle condizioni ideali. Ha un enorme cratere al polo sud e una montagna alta come l'Everest. La sonda Dawn ha studiato Vesta dal 2011 al 2012.`,
+  curiosita:[
+    'È un protopianeta: ha un nucleo di ferro, un mantello e una crosta.',
+    'Il cratere Rheasilvia è largo quanto la Francia.',
+    'Alcuni meteoriti sulla Terra provengono da Vesta.'
+  ],
+  campi:{
+    massa:'2,6 × 10²⁰ kg', diametro:'525 km', gravita:'0,25 m/s²',
+    densita:'3,4 g/cm³', temp:'−120 °C (media)',
+    giorno:'5,34 h', anno:'1.325 giorni (3,6 anni)',
+    distanza:'353,3 mln km (2,36 UA)', velocita:'19,0 km/s',
+    ecc:'0,089 (appross.)', incl:'7,1° (appross.)', obl:'29°',
+    atm:'Nessuna', lune:'nessuna'
+  }
+},
+
+// ---------------------------------------------------------------- PALLADE
+{
+  id:'pallade', nome:'Pallade', tipo:'Asteroide — fascia principale',
+  raggioKm:257, coloreOrbita:0x909090,
+  el:{a:2.772, e:0.231, i:34.05, node:172.9, peri:310.2, L:41.6, P:2016},
+  rot:{ore:14.01, obl:0},
+  tex:{base:'#787878', crateri:70}, img:'pallade',
+  did:'Pallade — VLT/SPHERE (ESO, P. Vernazza et al.).',
+  desc:`Pallade è il secondo asteroide per massa e ha l'orbita più inclinata tra i grandi oggetti della fascia: 34° rispetto all'eclittica. L'immagine SPHERE del VLT è una delle poche in cui si vedono i dettagli della sua superficie.`,
+  curiosita:[
+    'Orbita con un\'inclinazione di 34°: la più estrema tra i grandi.',
+    'Composizione simile a quella delle comete: ricca di carbonio.',
+    'Fu scoperta da Olbers nel 1802, dopo Cerere.'
+  ],
+  campi:{
+    massa:'2,1 × 10²⁰ kg', diametro:'513 km', gravita:'0,22 m/s²',
+    densita:'~2,9 g/cm³', temp:'−120 °C (media)',
+    giorno:'14,0 h', anno:'2.016 giorni (5,5 anni)',
+    distanza:'414,7 mln km (2,77 UA)', velocita:'18,0 km/s',
+    ecc:'0,231 (appross.)', incl:'34,1° (appross.)', obl:'~0°',
+    atm:'Nessuna', lune:'nessuna'
+  }
+},
+
+// ---------------------------------------------------------------- IGEA
+{
+  id:'igea', nome:'Igea', tipo:'Asteroide — fascia principale',
+  raggioKm:217, coloreOrbita:0x889098,
+  el:{a:3.142, e:0.115, i:3.84, node:280.9, peri:312.5, L:54.5, P:2038},
+  rot:{ore:27.5, obl:0},
+  tex:{base:'#687078', crateri:85}, img:'igea',
+  did:'Igea — VLT/SPHERE (ESO, P. Vernazza et al., MISTRAL).',
+  desc:`Igea è il corpo più massiccio della fascia principale dopo i quattro pianeti nano, e il settimo asteroide per diametro. È quasi sferico e composto da materiali primitivi. L'immagine SPHERE lo mostra risolvendone il disco.`,
+  curiosita:[
+    'È il quarto corpo scuro per dimensione della fascia.',
+    'La sua composizione ricorda le condriti carbonacee.',
+    'Fu scoperta da Annibale de Gasparis nel 1849.'
+  ],
+  campi:{
+    massa:'0,9 × 10²⁰ kg', diametro:'434 km', gravita:'0,13 m/s²',
+    densita:'~2,0 g/cm³', temp:'−125 °C (media)',
+    giorno:'27,5 h', anno:'2.038 giorni (5,6 anni)',
+    distanza:'469,9 mln km (3,14 UA)', velocita:'16,8 km/s',
+    ecc:'0,115 (appross.)', incl:'3,8° (appross.)', obl:'~0°',
+    atm:'Nessuna', lune:'nessuna'
+  }
+}
+];
+
+/* ------------------------------------------------------------------------
+   STRUTTURE DERIVATE
+   ------------------------------------------------------------------------ */
+const PER_ID = new Map();   // id → corpo (piani + lune, appiattite)
+const TUTTI = [];           // tutti i corpi con posizione calcolata
+const LUNE_TUTTE = [];      // sole le lune (per la scheda e le etichette)
+
+for(const c of CORPI){
+  c.pos = new THREE.Vector3();       // posizione orbitale (elittica)
+  c.posWorld = new THREE.Vector3();  // posizione finale nella scena
+  c.gruppo = null; c.tilt = null; c.spin = null; c.mesh = null;
+  c.etich = null; c.lineaOrbita = null; c.scie = null;
+  PER_ID.set(c.id, c);
+  TUTTI.push(c);
+  if(c.el){
+    const e = c.el;
+    // Precalcola: angoli in radianti e moto medio.
+    e.nodeR = g2r(e.node);
+    e.incR = g2r(e.i);
+    e.omeR = g2r(e.peri - e.node);    // argomento del perielio
+    e.M0 = g2r(e.L - e.peri);         // anomalia media all'epoca J2000
+    e.nR = 2 * Math.PI / e.P;         // moto medio (radianti/giorno)
+  }
+  if(c.lune){
+    for(const l of c.lune){
+      l.pos = new THREE.Vector3();
+      l.posWorld = new THREE.Vector3();
+      l.gruppo = null; l.etich = null;
+      l.gruppoMadre = c;
+      PER_ID.set(l.id, l);
+      TUTTI.push(l);
+      LUNE_TUTTE.push(l);
+    }
+  }
+}
+const SOLE = PER_ID.get('sole');
+
+/* ==========================================================================
+   TEXTURE PROCEDURALI (canvas 2D)
+   Vengono generate sempre e subito: la simulazione funziona anche offline.
+   Se la rete è disponibile, le texture reali di Solar System Scope
+   (CC BY 4.0) le sostituiscono in modo asincrono.
+   ========================================================================== */
+function mulberry32(seme){
+  let a = seme >>> 0;
+  return function(){
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function disegnaCratere(ctx, x, y, r, rnd){
+  const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
+  g.addColorStop(0, 'rgba(0,0,0,0.32)');
+  g.addColorStop(0.65, 'rgba(0,0,0,0.16)');
+  g.addColorStop(0.85, 'rgba(255,255,255,0.22)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+}
+
+function disegnaMacchiaScura(ctx, x, y, rx, ry,rnd){
+  ctx.fillStyle = `rgba(0,0,0,${0.08 + rnd() * 0.16})`;
+  ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rnd() * 3, 0, 7); ctx.fill();
+}
+
+function disegnaBordoBianco(ctx, W, H,alto, verso){
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.beginPath();
+  if(verso === 0){
+    ctx.moveTo(0, 0);
+    for(let x = 0; x <= W; x += 8) ctx.lineTo(x, alto + Math.sin(x * 0.045) * 5);
+    ctx.lineTo(W, 0);
+  } else {
+    ctx.moveTo(0, H);
+    for(let x = 0; x <= W; x += 8) ctx.lineTo(x, H - alto + Math.sin(x * 0.05 + 2) * 5);
+    ctx.lineTo(W, H);
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+function textureProcedurale(spec){
+  const W = 512, H = 256;
+  const tela = document.createElement('canvas');
+  tela.width = W; tela.height = H;
+  const ctx = tela.getContext('2d');
+  const rnd = mulberry32(987654321);
+
+  // --- colore di base ----------------------------------------------------
+  const base = spec.base || '#999999';
+  if(spec.base2){
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, spec.base2); g.addColorStop(0.5, base); g.addColorStop(1, spec.base2);
+    ctx.fillStyle = g;
+  } else {
+    ctx.fillStyle = base;
+  }
+  ctx.fillRect(0, 0, W, H);
+
+  // --- Sole: granulazione -------------------------------------------------
+  if(spec.granulo){
+    for(let i = 0; i < 2600; i++){
+      const chiaro = rnd() > 0.5;
+      ctx.fillStyle = chiaro ? `rgba(255,235,170,${0.05 + rnd() * 0.12})`
+                             : `rgba(200,90,20,${0.04 + rnd() * 0.10})`;
+      const r = 1 + rnd() * 3;
+      ctx.beginPath(); ctx.arc(rnd() * W, rnd() * H, r, 0, 7); ctx.fill();
+    }
+  }
+
+  // --- Giganti gassosi: bande ---------------------------------------------
+  if(spec.bande){
+    const cols = spec.bande;
+    const n = spec.nBande || cols.length;
+    const alt = H / n;
+    const amp = spec.turbolenza ? alt * 0.32 : alt * 0.05;
+    const bordo = (x, y0, fase) =>
+      y0 + Math.sin(x * 0.018 + fase) * amp + Math.sin(x * 0.049 + fase * 2.3) * amp * 0.5;
+    for(let b = 0; b < n; b++){
+      ctx.fillStyle = cols[b % cols.length];
+      ctx.beginPath();
+      ctx.moveTo(0, bordo(0, b * alt, b * 1.7));
+      for(let x = 4; x <= W; x += 4) ctx.lineTo(x, bordo(x, b * alt, b * 1.7));
+      for(let x = W; x >= 0; x -= 4) ctx.lineTo(x, bordo(x, (b + 1) * alt + 1, b * 1.7 + 0.8));
+      ctx.closePath(); ctx.fill();
+    }
+  }
+
+  // --- Terra: continenti + nuvole -----------------------------------------
+  if(spec.continente){
+    ctx.fillStyle = '#15457c';
+    ctx.fillRect(0, 0, W, H);
+    const verdi = ['#3f7a3a', '#5d8a4a', '#8a7a52', '#4a7a44', '#6d8a4a'];
+    for(let c = 0; c < 12; c++){
+      const cx = rnd() * W, cy = 30 + rnd() * (H - 60);
+      ctx.fillStyle = verdi[Math.floor(rnd() * verdi.length)];
+      for(let b = 0; b < 9; b++){
+        ctx.beginPath();
+        ctx.ellipse(cx + (rnd() - 0.5) * 60, cy + (rnd() - 0.5) * 34,
+                    8 + rnd() * 22, 5 + rnd() * 12, rnd() * 3, 0, 7);
+        ctx.fill();
+      }
+    }
+    if(spec.calotte) { disegnaBordoBianco(ctx, W, H, 14, 0); disegnaBordoBianco(ctx, W, H, 16, 1); }
+    if(spec.nuvole){
+      for(let i = 0; i < 90; i++){
+        ctx.fillStyle = `rgba(255,255,255,${0.10 + rnd() * 0.22})`;
+        ctx.beginPath();
+        ctx.ellipse(rnd() * W, rnd() * H, 10 + rnd() * 30, 3 + rnd() * 6, 0, 0, 7);
+        ctx.fill();
+      }
+    }
+    const t = new THREE.CanvasTexture(tela);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  // --- crateri --------------------------------------------------------------
+  if(spec.crateri){
+    for(let i = 0; i < spec.crateri; i++){
+      const r = 2 + rnd() * rnd() * 14;
+      disegnaCratere(ctx, rnd() * W, rnd() * H, r, rnd);
+    }
+  }
+
+  // --- macchie (scuri o chiari) --------------------------------------------
+  if(spec.macchie){
+    for(let i = 0; i < spec.macchie; i++){
+      disegnaMacchiaScura(ctx, rnd() * W, rnd() * H, 6 + rnd() * 26, 4 + rnd() * 14, rnd);
+    }
+  }
+  if(spec.macchieChiaro){
+    for(let i = 0; i < 40; i++){
+      ctx.fillStyle = `rgba(255,255,250,${0.25 + rnd() * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(rnd() * W, rnd() * H, 1.5 + rnd() * 4, 0, 7); ctx.fill();
+    }
+  }
+
+  // --- cratere unico grande, con raggi -------------------------------------
+  if(spec.cratereGrande){
+    const cx = W * 0.3, cy = H * 0.55, r = H * 0.3;
+    for(let i = 0; i < 26; i++){
+      const ang = rnd() * Math.PI * 2;
+      ctx.strokeStyle = `rgba(255,255,255,${0.05 + rnd() * 0.08})`;
+      ctx.lineWidth = 2 + rnd() * 4;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+      ctx.lineTo(cx + Math.cos(ang) * r * (2 + rnd() * 3), cy + Math.sin(ang) * r * (2 + rnd() * 3));
+      ctx.stroke();
+    }
+    disegnaCratere(ctx, cx, cy, r, rnd);
+  }
+
+  // --- calotte polari (Marte) ------------------------------------------------
+  if(spec.calotte){ disegnaBordoBianco(ctx, W, H, 13, 0); disegnaBordoBianco(ctx, W, H, 15, 1); }
+
+  // --- vulcani (Io) -----------------------------------------------------------
+  if(spec.vulcani){
+    for(let i = 0; i < 26; i++){
+      const x = rnd() * W, y = rnd() * H;
+      ctx.fillStyle = `rgba(60,30,10,${0.35 + rnd() * 0.3})`;
+      ctx.beginPath(); ctx.arc(x, y, 2 + rnd() * 5, 0, 7); ctx.fill();
+      ctx.fillStyle = `rgba(220,80,20,${0.3 + rnd() * 0.3})`;
+      ctx.beginPath(); ctx.arc(x, y, 1 + rnd() * 2, 0, 7); ctx.fill();
+    }
+  }
+
+  // --- Grande Macchia Rossa (Giove) -------------------------------------------
+  if(spec.macchiaRossa){
+    const g = ctx.createRadialGradient(W * 0.72, H * 0.63, 2, W * 0.72, H * 0.63, 34);
+    g.addColorStop(0, 'rgba(190,70,40,0.95)');
+    g.addColorStop(0.7, 'rgba(200,100,60,0.7)');
+    g.addColorStop(1, 'rgba(200,120,80,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(W * 0.72, H * 0.63, 36, 17, 0, 0, 7); ctx.fill();
+  }
+
+  // --- lineae (Europa) -----------------------------------------------------------
+  if(spec.lineae){
+    for(let i = 0; i < 26; i++){
+      const x = rnd() * W, y = rnd() * H;
+      const ang = rnd() * Math.PI, lun = 80 + rnd() * 300;
+      ctx.strokeStyle = `rgba(150,95,60,${0.25 + rnd() * 0.35})`;
+      ctx.lineWidth = 1 + rnd() * 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(ang) * lun, y + Math.sin(ang) * lun);
+      ctx.stroke();
+    }
+  }
+
+  // --- solchi (Encelado) -----------------------------------------------------------
+  if(spec.stripes){
+    for(let i = 0; i < 14; i++){
+      const y = rnd() * H;
+      ctx.strokeStyle = `rgba(110,140,165,${0.3 + rnd() * 0.3})`;
+      ctx.lineWidth = 1.5 + rnd() * 3;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      for(let x = 0; x <= W; x += 16) ctx.lineTo(x, y + Math.sin(x * 0.02 + i) * 4);
+      ctx.stroke();
+    }
+  }
+
+  // --- emisfero bicolore (Giapeto) --------------------------------------------------
+  if(spec.doppio){
+    ctx.fillStyle = 'rgba(35,28,22,0.55)';
+    ctx.fillRect(0, 0, W * 0.52, H);
+  }
+
+  const t = new THREE.CanvasTexture(tela);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// --- Texture degli anelli di Saturno (profilo radiale con divisione di Cassini) ---
+function textureAnelli(){
+  const W = 1024, H = 16;
+  const tela = document.createElement('canvas');
+  tela.width = W; tela.height = H;
+  const ctx = tela.getContext('2d');
+  const rnd = mulberry32(2024);
+  for(let x = 0; x < W; x++){
+    const u = x / W;                       // 0 = interno, 1 = esterno
+    let a = 0.85;
+    if(u < 0.08) a *= u / 0.08;                       // bordo interno sfumato
+    if(u > 0.92) a *= (1 - u) / 0.08;                 // bordo esterno sfumato
+    if(u > 0.58 && u < 0.68) a *= 0.07;               // divisione di Cassini
+    if(u > 0.30 && u < 0.34) a *= 0.55;               // divisione minima di Encke
+    a *= 0.82 + 0.18 * Math.abs(Math.sin(u * 90));    // bande fini
+    const caldo = 200 + Math.floor(rnd() * 25);
+    ctx.fillStyle = `rgba(${caldo},${caldo - 18},${caldo - 45},${a.toFixed(3)})`;
+    ctx.fillRect(x, 0, 1, H);
+  }
+  const t = new THREE.CanvasTexture(tela);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// --- Sprite a gradiente radiale (alone del Sole, stelle) ------------------------
+function textureGlow(coloreInterno){
+  const S = 128;
+  const tela = document.createElement('canvas');
+  tela.width = S; tela.height = S;
+  const ctx = tela.getContext('2d');
+  const g = ctx.createRadialGradient(S/2, S/2, 0, S/2, S/2, S/2);
+  g.addColorStop(0, coloreInterno);
+  g.addColorStop(0.35, coloreInterno.replace('1)', '0.35)'));
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  return new THREE.CanvasTexture(tela);
+}
+
+/* ==========================================================================
+   SCENA, RENDERER, LUCI, SFONDO
+   ========================================================================== */
+let renderer, scena, camera, controlli, rendererEtichette;
+let soleLuce, soleGlow, soleGlow2, stellaFondo, cintura, kuiper, griglia, beltGeo, beltMat, beltMesh, beltDati;
+let beltAttr, beltKuiperAttr;
+let primoFrame = true;
+
+function supportaWebGL(){
+  try{
+    const c = document.createElement('canvas');
+    return !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl')));
+  }catch(e){ return false; }
+}
+
+function creaStelle(){
+  const N = 3600, R = 60000;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const rnd = mulberry32(555);
+  const tinte = [[1,1,1],[0.8,0.85,1],[1,0.95,0.8],[1,0.85,0.7]];
+  for(let i = 0; i < N; i++){
+    const th = rnd() * Math.PI * 2, ph = Math.acos(2 * rnd() - 1);
+    pos[i*3]   = R * Math.sin(ph) * Math.cos(th);
+    pos[i*3+1] = R * Math.cos(ph);
+    pos[i*3+2] = R * Math.sin(ph) * Math.sin(th);
+    const t = tinte[Math.floor(rnd() * tinte.length)];
+    const lam = 0.4 + rnd() * 0.6;
+    col[i*3] = t[0]*lam; col[i*3+1] = t[1]*lam; col[i*3+2] = t[2]*lam;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  stellaFondo = new THREE.Points(g, new THREE.PointsMaterial({
+    size: 1.7, sizeAttenuation: false, vertexColors: true,
+    transparent: true, opacity: 0.95, depthWrite: false
+  }));
+  scena.add(stellaFondo);
+}
+
+function creaCinturaEEsterne(){
+  // --- Cintura principale: InstancedMesh con vuoti di Kirkwood --------------
+  const N = 4500;
+  const rnd = mulberry32(31415);
+  beltDati = [];
+  const gaps = [[2.50, 2.55], [2.82, 2.87], [2.94, 3.00], [3.27, 3.33]];
+  while(beltDati.length < N){
+    const a = 2.06 + rnd() * 1.30;                     // 2,06 – 3,36 UA
+    let dentro = false;
+    for(const [g0, g1] of gaps){ if(a > g0 && a < g1){ dentro = true; break; } }
+    if(dentro) continue;
+    beltDati.push({
+      a, fase: rnd() * Math.PI * 2,
+      incR: (rnd() - 0.5) * g2r(19),
+      nodeR: rnd() * Math.PI * 2,
+      nR: 2 * Math.PI / (365.25 * Math.pow(a, 1.5)),   // III legge di Keplero
+      rot: rnd() * Math.PI * 2
+    });
+  }
+  const geo = new THREE.DodecahedronGeometry(1, 0);
+  beltMat = new THREE.MeshStandardMaterial({ color: 0x8a8078, roughness: 1, metalness: 0 });
+  beltMesh = new THREE.InstancedMesh(geo, beltMat, N);
+  beltMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  beltMesh.frustumCulled = false;
+  scena.add(beltMesh);
+
+  // --- Cintura di Kuiper: Points, 30–50 UA -----------------------------------
+  const NK = 1800;
+  const kpos = new Float32Array(NK * 3);
+  beltKuiperAttr = { arr: kpos, dati: [] };
+  for(let i = 0; i < NK; i++){
+    beltKuiperAttr.dati.push({
+      a: 30 + rnd() * 20, fase: rnd() * Math.PI * 2,
+      incR: (rnd() - 0.5) * g2r(16), nodeR: rnd() * Math.PI * 2,
+      nR: 2 * Math.PI / (365.25 * Math.pow(30 + rnd() * 20, 1.5))
+    });
+  }
+  beltGeo = new THREE.BufferGeometry();
+  beltGeo.setAttribute('position', new THREE.BufferAttribute(kpos, 3));
+  kuiper = new THREE.Points(beltGeo, new THREE.PointsMaterial({
+    color: 0x9fb4cc, size: 2.2, sizeAttenuation: false,
+    transparent: true, opacity: 0.75, depthWrite: false
+  }));
+  kuiper.frustumCulled = false;
+  scena.add(kuiper);
+
+  // --- Griglia polare dell'eclittica (nascosta di default) ---------------------
+  griglia = new THREE.PolarGridHelper(154, 16, 8, 96, 0x2a4a6a, 0x16283c);
+  griglia.material.transparent = true;
+  griglia.material.opacity = 0.5;
+  griglia.visible = false;
+  scena.add(griglia);
+}
+
+function avvia(){
+  if(!supportaWebGL()){
+    $('boot').classList.add('nascosto');
+    $('errore').classList.remove('nascosto');
+    return;
+  }
+  scena = new THREE.Scene();
+  scena.background = new THREE.Color(0x02040a);
+
+  camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 300000);
+  camera.position.set(0, 300, 460);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  $('contenitore').appendChild(renderer.domElement);
+
+  rendererEtichette = new CSS2DRenderer();
+  rendererEtichette.setSize(innerWidth, innerHeight);
+  rendererEtichette.domElement.style.position = 'absolute';
+  rendererEtichette.domElement.style.top = '0';
+  rendererEtichette.domElement.style.pointerEvents = 'none';
+  $('contenitore').appendChild(rendererEtichette.domElement);
+
+  controlli = new OrbitControls(camera, renderer.domElement);
+  controlli.enableDamping = true;
+  controlli.dampingFactor = 0.06;
+  controlli.minDistance = 0.4;
+  controlli.maxDistance = 90000;
+
+  // Luci: il Sole è l'unica vera sorgente; decay 0 = nessuna attenuazione,
+  // indispensabile con distanze che vanno da 0,1 a 7.500 unità di scena.
+  soleLuce = new THREE.PointLight(0xfff4e0, 3.2, 0, 0);
+  scena.add(soleLuce);
+  scena.add(new THREE.AmbientLight(0x36405a, 0.85));
+
+  creaStelle();
+  creaCinturaEEsterne();
+  costruisciCorpi();          // (p10)
+  collegamentiUI();           // (p11)
+  animazione();               // (p11)
+}
+
+/* ==========================================================================
+   COSTRUZIONE DEI CORPI
+   Gerarchia per ogni corpo:
+     gruppo (posizione orbitale)
+       └ tilt (inclinazione asse, obl)
+            └ spin (rotazione quotidiana)
+                 └ mesh (sfera unità, scalata ogni frame)
+       └ anello (solo Saturno, nel piano equatoriale → dentro tilt)
+       └ etichetta CSS2D
+   Le lune sono figlie del gruppo del pianeta, su orbita circolare.
+   ========================================================================== */
+const GEO_PIANETA = new THREE.SphereGeometry(1, 48, 32);
+const GEO_LUNA = new THREE.SphereGeometry(1, 24, 16);
+const TRAIL_N = 900;
+let ultimaMiscelaOrbite = -1;
+
+function creaEtichetta(testo, classe){
+  const div = document.createElement('div');
+  div.className = 'etichetta ' + (classe || '');
+  div.textContent = testo;
+  const obj = new CSS2DObject(div);
+  return obj;
+}
+
+function ricostruisciAnelliUV(geo, rInt, rEst){
+  // RingGeometry usa UV cartesiane: le rimappiamo radialmente (u = r interpolato)
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const v = new THREE.Vector3();
+  for(let i = 0; i < pos.count; i++){
+    v.fromBufferAttribute(pos, i);
+    uv.setXY(i, (v.length() - rInt) / (rEst - rInt), 0.5);
+  }
+  uv.needsUpdate = true;
+}
+
+/* Texture reali Solar System Scope (CC BY 4.0), servite da Wikimedia
+   Commons con header CORS abilitati (il sito originale non li invia e il
+   browser rifiuterebbe le immagini). Fallback: texture procedurale. */
+const TEX_REALI = {
+  sole:    'https://upload.wikimedia.org/wikipedia/commons/c/cb/Solarsystemscope_texture_2k_sun.jpg',
+  mercurio:'https://upload.wikimedia.org/wikipedia/commons/9/92/Solarsystemscope_texture_2k_mercury.jpg',
+  venere:  'https://upload.wikimedia.org/wikipedia/commons/4/40/Solarsystemscope_texture_2k_venus_surface.jpg',
+  terra:   'https://upload.wikimedia.org/wikipedia/commons/c/c3/Solarsystemscope_texture_2k_earth_daymap.jpg',
+  luna:    'https://upload.wikimedia.org/wikipedia/commons/2/26/Solarsystemscope_texture_2k_moon.jpg',
+  marte:   'https://upload.wikimedia.org/wikipedia/commons/4/46/Solarsystemscope_texture_2k_mars.jpg',
+  giove:   'https://upload.wikimedia.org/wikipedia/commons/b/be/Solarsystemscope_texture_2k_jupiter.jpg',
+  saturno: 'https://upload.wikimedia.org/wikipedia/commons/e/ea/Solarsystemscope_texture_2k_saturn.jpg',
+  urano:   'https://upload.wikimedia.org/wikipedia/commons/9/95/Solarsystemscope_texture_2k_uranus.jpg',
+  nettuno: 'https://upload.wikimedia.org/wikipedia/commons/1/1e/Solarsystemscope_texture_2k_neptune.jpg'
+};
+
+function miglioraTexture(corpo){
+  const url = TEX_REALI[corpo.id];
+  if(!url || !corpo.mesh) return;
+  const loader = new THREE.TextureLoader();
+  loader.load(url,
+    t => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      const mat = corpo.mesh.material;
+      if(mat.map && mat.map !== t) mat.map.dispose();
+      mat.map = t;
+      mat.needsUpdate = true;
+    },
+    undefined,
+    () => { /* offline o CDN non raggiungibile: resta la texture procedurale */ });
+}
+
+function costruisciCorpi(){
+  let idxLuna = 0;
+  for(const c of CORPI){
+    c.gruppo = new THREE.Group();
+    scena.add(c.gruppo);
+
+    // --- mesh + materiale ---------------------------------------------------
+    const isSole = c.id === 'sole';
+    const mat = isSole
+      ? new THREE.MeshBasicMaterial({ map: textureProcedurale(c.tex) })
+      : new THREE.MeshStandardMaterial({ map: textureProcedurale(c.tex), roughness: 1, metalness: 0 });
+    c.mesh = new THREE.Mesh(isSole ? GEO_PIANETA : GEO_PIANETA, mat);
+    c.mesh.userData.corpo = c;
+    c.spin = new THREE.Group();
+    c.tilt = new THREE.Group();
+    c.tilt.rotation.z = g2r(c.rot ? c.rot.obl : 0);
+    c.spin.add(c.mesh);
+    c.tilt.add(c.spin);
+    c.gruppo.add(c.tilt);
+    miglioraTexture(c);
+
+    // --- anelli di Saturno ----------------------------------------------------
+    if(c.anelli){
+      const rInt = 1.24, rEst = 2.30;
+      const geo = new THREE.RingGeometry(rInt, rEst, 180, 1);
+      ricostruisciAnelliUV(geo, rInt, rEst);
+      c.anello = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        map: textureAnelli(), side: THREE.DoubleSide,
+        transparent: true, depthWrite: false
+      }));
+      c.anello.rotation.x = -Math.PI / 2;
+      c.tilt.add(c.anello);
+    }
+
+    // --- alone del Sole ----------------------------------------------------------
+    if(isSole){
+      soleGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: textureGlow('rgba(255,190,90,1)'), blending: THREE.AdditiveBlending,
+        transparent: true, depthWrite: false, opacity: 0.9
+      }));
+      soleGlow2 = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: textureGlow('rgba(255,235,190,1)'), blending: THREE.AdditiveBlending,
+        transparent: true, depthWrite: false, opacity: 0.8
+      }));
+      scena.add(soleGlow, soleGlow2);
+    }
+
+    // --- etichetta ------------------------------------------------------------------
+    c.etich = creaEtichetta(c.nome, isSole ? 'etichetta-sole' : '');
+    c.etich.position.set(0, 2, 0);
+    c.etich.element.addEventListener('click', ev => { ev.stopPropagation(); apriScheda(c); });
+    c.gruppo.add(c.etich);
+
+    // --- linea dell'orbita (corpi elicentrici) ----------------------------------------
+    if(c.el){
+      const N = 256;
+      const attr = new THREE.BufferAttribute(new Float32Array(N * 3), 3);
+      attr.setUsage(THREE.DynamicDrawUsage);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', attr);
+      c.lineaOrbita = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({
+        color: c.coloreOrbita, transparent: true, opacity: 0.38, depthWrite: false
+      }));
+      c.lineaOrbita.frustumCulled = false;
+      scena.add(c.lineaOrbita);
+      c.orbAttr = attr;
+    }
+
+    // --- scia --------------------------------------------------------------------------
+    if(c.el){
+      const attr = new THREE.BufferAttribute(new Float32Array(TRAIL_N * 3), 3);
+      attr.setUsage(THREE.DynamicDrawUsage);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', attr);
+      c.scie = new THREE.Line(geo, new THREE.LineBasicMaterial({
+        color: c.coloreOrbita, transparent: true, opacity: 0.55, depthWrite: false
+      }));
+      c.scie.frustumCulled = false;
+      c.scie.visible = false;
+      c.trailAttr = attr;
+      c.trailN = 0;
+      scena.add(c.scie);
+    }
+
+    // --- lune ---------------------------------------------------------------------------
+    if(c.lune){
+      for(const l of c.lune){
+        l.fase0 = idxLuna * 2.399963;                 // angolo iniziale "sparpolverato"
+        idxLuna++;
+        l.gruppo = new THREE.Group();
+        const matL = new THREE.MeshStandardMaterial({
+          map: textureProcedurale(l.tex), roughness: 1, metalness: 0
+        });
+        l.mesh = new THREE.Mesh(GEO_LUNA, matL);
+        l.mesh.userData.corpo = l;
+        l.gruppo.add(l.mesh);
+        l.etich = creaEtichetta(l.nome, 'etichetta-luna');
+        l.etich.position.set(0, 1, 0);
+        l.etich.element.addEventListener('click', ev => { ev.stopPropagation(); apriScheda(l); });
+        l.gruppo.add(l.etich);
+        c.gruppo.add(l.gruppo);
+        miglioraTexture(l);
+      }
+    }
+  }
+}
+
+/* ==========================================================================
+   MECCANICA ORBITALE E AGGIORNAMENTO
+   ========================================================================== */
+const _tmpV = new THREE.Vector3();
+const _dummy = new THREE.Object3D();
+
+// Dato l'anomalia excentrica E, restituisce la direzione ellittica
+// (modulata su a = 1) nel sistema eliocentrico → three.js (y = nord eclittica).
+function vettorialeDaElisse(el, E, out){
+  const e = el.e;
+  const px = Math.cos(E) - e;
+  const py = Math.sqrt(1 - e * e) * Math.sin(E);
+  const r = Math.hypot(px, py);                 // r/a
+  const nu = Math.atan2(py, px);                // anomalia vera
+  const u = el.omeR + nu;                       // argomento di latitudine
+  const cosu = Math.cos(u), sinu = Math.sin(u);
+  const cosO = Math.cos(el.nodeR), sinO = Math.sin(el.nodeR);
+  const cosi = Math.cos(el.incR);
+  const X = cosO * cosu - sinO * sinu * cosi;
+  const Y = sinO * cosu + cosO * sinu * cosi;
+  const Z = sinu * Math.sin(el.incR);
+  out.set(X, Z, -Y).multiplyScalar(r);
+  return out;
+}
+
+// Raggio corrente (blend fra le due scale) di un corpo.
+function raggioDi(c){
+  return lerp(raggioDidascal(c.raggioKm), raggioReale(c.raggioKm), miscela);
+}
+
+// Distanza luna "educativa": logaritmica sul raggio del pianeta in scala
+// didattica, reale (Mkm) in scala realistica.
+function raggioLunaDi(l, madre){
+  const educ = raggioDidascal(madre.raggioKm) * (1.5 + 0.55 * Math.log10(1 + l.distKm / 50000));
+  return lerp(educ, l.distKm / 1e6, miscela);
+}
+
+function ricostruisciOrbite(){
+  for(const c of CORPI){
+    if(!c.lineaOrbita) continue;
+    const attr = c.orbAttr;
+    const N = attr.count;
+    for(let k = 0; k < N; k++){
+      vettorialeDaElisse(c.el, k / N * Math.PI * 2, _tmpV);
+      _tmpV.multiplyScalar(scalaRaggioAU(c.el.a));
+      attr.setXYZ(k, _tmpV.x, _tmpV.y, _tmpV.z);
+    }
+    attr.needsUpdate = true;
+  }
+  ultimaMiscelaOrbite = miscela;
+}
+
+function spingiScia(c){
+  const a = c.trailAttr;
+  if(c.trailN < TRAIL_N){
+    a.setXYZ(c.trailN, c.posWorld.x, c.posWorld.y, c.posWorld.z);
+    c.trailN++;
+  } else {
+    a.array.copyWithin(0, 3);
+    a.setXYZ(TRAIL_N - 1, c.posWorld.x, c.posWorld.y, c.posWorld.z);
+  }
+  a.needsUpdate = true;
+  c.scie.geometry.setDrawRange(0, c.trailN);
+}
+
+function azzeraScie(){
+  for(const c of CORPI){
+    if(!c.scie) continue;
+    c.trailN = 0;
+    c.scie.geometry.setDrawRange(0, 0);
+  }
+}
+
+// Aggiorna orbite, rotazioni, lune, cinture, etichette.
+function aggiornaCorpi(giorni, cameraPos){
+  // Orbite: ricostruite solo quando la scala cambia (transizione in corso).
+  if(Math.abs(miscela - ultimaMiscelaOrbite) > 1e-4) ricostruisciOrbite();
+
+  for(const c of CORPI){
+    // --- posizione elicocentrica ------------------------------------------------
+    if(c.el){
+      const el = c.el;
+      const M = el.M0 + el.nR * giorni;
+      const E = risolviKepler(M, el.e);
+      vettorialeDaElisse(el, E, c.pos);
+      c.pos.multiplyScalar(scalaRaggioAU(el.a));
+      c.gruppo.position.copy(c.pos);
+      c.posWorld.copy(c.pos);
+      if(scieAttive && !inPausa) spingiScia(c);
+    } else {
+      c.gruppo.position.set(0, 0, 0);
+    }
+
+    // --- dimensioni, rotazione, etichetta ---------------------------------------
+    const r = raggioDi(c);
+    c.mesh.scale.setScalar(r);
+    if(c.rot) c.spin.rotation.y = 2 * Math.PI * giorni * 24 / c.rot.ore;
+    if(c.anello) c.anello.scale.setScalar(r);
+    if(c.id === 'sole'){
+      soleGlow.scale.setScalar(r * 6.5);
+      soleGlow2.scale.setScalar(r * 2.8);
+    }
+    c.etich.position.y = r * 1.55 + 0.4;
+    c.etich.visible = etichetteAttive;
+
+    // --- lune ----------------------------------------------------------------------
+    if(c.lune){
+      const mostraLune = cameraPos.distanceTo(c.posWorld) < Math.max(r * 22, 3.5);
+      for(const l of c.lune){
+        const ang = l.fase0 + 2 * Math.PI * giorni / l.P;   // P negativo = retrogrado
+        const rl = raggioLunaDi(l, c);
+        l.gruppo.position.set(Math.cos(ang) * rl, 0, -Math.sin(ang) * rl);
+        l.posWorld.copy(c.posWorld).add(l.gruppo.position);
+        l.mesh.scale.setScalar(raggioDi(l));
+        l.mesh.rotation.y = ang;                             // rotazione sincrona
+        l.etich.position.y = raggioDi(l) * 1.6 + 0.15;
+        l.etich.visible = etichetteAttive && mostraLune;
+      }
+    }
+  }
+
+  // --- cintura principale ----------------------------------------------------------
+  const sAst = lerp(0.22, 0.0018, miscela);
+  for(let i = 0; i < beltDati.length; i++){
+    const b = beltDati[i];
+    const th = b.fase + b.nR * giorni;
+    const rad = lerp(distDidattica(b.a), b.a * AU_MKM, miscela);
+    const x1 = Math.cos(th), z1 = Math.sin(th);
+    const yI = z1 * Math.sin(b.incR) * rad;
+    const cn = Math.cos(b.nodeR), sn = Math.sin(b.nodeR);
+    const xr = x1 * rad, zr = z1 * Math.cos(b.incR) * rad;
+    _dummy.position.set(xr * cn - zr * sn, yI, xr * sn + zr * cn);
+    _dummy.rotation.set(b.rot, th * 3, b.rot * 2);
+    _dummy.scale.setScalar(sAst);
+    _dummy.updateMatrix();
+    beltMesh.setMatrixAt(i, _dummy.matrix);
+  }
+  beltMesh.instanceMatrix.needsUpdate = true;
+
+  // --- cintura di Kuiper --------------------------------------------------------------
+  if(kuiper.visible){
+    const arr = beltKuiperAttr.arr;
+    for(let i = 0; i < beltKuiperAttr.dati.length; i++){
+      const b = beltKuiperAttr.dati[i];
+      const th = b.fase + b.nR * giorni;
+      const rad = lerp(distDidattica(b.a), b.a * AU_MKM, miscela);
+      const x1 = Math.cos(th), z1 = Math.sin(th);
+      const yI = z1 * Math.sin(b.incR) * rad;
+      const cn = Math.cos(b.nodeR), sn = Math.sin(b.nodeR);
+      const xr = x1 * rad, zr = z1 * Math.cos(b.incR) * rad;
+      arr[i*3] = xr * cn - zr * sn;
+      arr[i*3+1] = yI;
+      arr[i*3+2] = xr * sn + zr * cn;
+    }
+    beltGeo.attributes.position.needsUpdate = true;
+  }
+
+  // --- griglia: si adatta alla scala corrente -------------------------------------------
+  griglia.scale.setScalar(lerp(1, 7480 / 154, miscela));
+}
+
+/* ==========================================================================
+   STATO DELLA SIMULAZIONE E CONTROLLO DEL TEMPO
+   ========================================================================== */
+let miscela = 0;            // 0 = scala didattica · 1 = scala realistica
+let miscelaTarget = 0;
+let tGiorni = (Date.now() - J2000) / 86400000;   // giorni da J2000
+let velocita = 1;           // giorni simulati per secondo reale
+let inPausa = false;
+let etichetteAttive = true;
+let orbiteAttive = true;
+let scieAttive = false;
+let seguace = null;
+let animCam = null;
+let corpoScheda = null;
+let tourAttivo = false;
+let tourIdx = 0;
+let tourTempo = 0;
+let ultimoT = performance.now();
+const riduciMovimento = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const SLIDER_MIN = Math.log10(1 / 86400);        // tempo reale
+const SLIDER_MAX = Math.log10(10 * 365.25);      // 10 anni/s
+
+function formattaVelocita(v){
+  if(v <= 1.02 / 86400) return 'tempo reale';
+  if(v < 1 / 24) return Math.round(v * 1440) + ' min/s';
+  if(v < 1) return (v * 24).toFixed(1).replace('.', ',') + ' ore/s';
+  if(v < 400) return v.toFixed(v < 10 ? 1 : 0).replace('.', ',') + ' giorni/s';
+  return (v / 365.25).toFixed(1).replace('.', ',') + ' anni/s';
+}
+
+function aggiornaEtichettaVelocita(){
+  $('vel-label').textContent = formattaVelocita(velocita);
+}
+
+function applicaSlider(){
+  velocita = Math.pow(10, parseFloat($('vel-slider').value));
+  aggiornaEtichettaVelocita();
+}
+
+function impostaVelocita(v, syncSlider){
+  velocita = v;
+  if(syncSlider){
+    $('vel-slider').value = clamp(Math.log10(v), SLIDER_MIN, SLIDER_MAX);
+  }
+  aggiornaEtichettaVelocita();
+}
+
+function aDataOggi(){
+  return (Date.now() - J2000) / 86400000;
+}
+
+function aggiornaDataSim(){
+  const d = new Date(J2000 + tGiorni * 86400000);
+  if(isNaN(d.getTime())) return;
+  $('data-sim').textContent = d.toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' })
+    + ' · ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+    + (inPausa ? ' · ⏸' : '');
+}
+
+function collegamentiTempo(){
+  $('vel-slider').addEventListener('input', applicaSlider);
+  $('btn-pausa').addEventListener('click', () => {
+    inPausa = !inPausa;
+    $('btn-pausa').textContent = inPausa ? '▶️ Riprendi' : '⏸️ Pausa';
+    $('btn-pausa').setAttribute('aria-label', inPausa ? 'Riprendi la simulazione' : 'Metti in pausa la simulazione');
+  });
+  $('btn-reset').addEventListener('click', () => {
+    tGiorni =aDataOggi();
+    azzeraScie();
+  });
+  document.querySelectorAll('.preset-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const p = b.dataset.p;
+      if(p === 'reale') impostaVelocita(1 / 86400, true);
+      else impostaVelocita(parseFloat(p), true);
+    });
+  });
+}
+
+/* ==========================================================================
+   SCALE DIDATTICA / REALISTICA
+   ========================================================================== */
+function cambiaScala(){
+  miscelaTarget = miscelaTarget === 0 ? 1 : 0;
+  const b = $('btn-scala');
+  b.textContent = miscelaTarget === 1 ? 'Scala: realistica' : 'Scala: didattica';
+  b.setAttribute('aria-pressed', String(miscelaTarget === 1));
+  if(riduciMovimento) miscela = miscelaTarget;
+}
+
+/* ==========================================================================
+   SELETTORE RAPIDO (pills)
+   ========================================================================== */
+function creaSelettore(){
+  const nav = $('selettore');
+  for(const c of CORPI){
+    const b = document.createElement('button');
+    b.className = 'pill';
+    b.textContent = c.nome;
+    b.dataset.id = c.id;
+    b.addEventListener('click', () => { focusSu(c.id); apriScheda(c); });
+    nav.appendChild(b);
+  }
+}
+
+function evidenziaSelettore(id){
+  document.querySelectorAll('#selettore .pill').forEach(p => {
+    p.classList.toggle('attivo', p.dataset.id === id);
+  });
+}
+
+/* ==========================================================================
+   SCHEDA DEI CORPI
+   ========================================================================== */
+const ORDINE_CAMPI = [
+  ['massa', 'Massa'], ['diametro', 'Diametro'], ['gravita', 'Gravità'],
+  ['densita', 'Densità'], ['temp', 'Temperatura'], ['giorno', 'Giorno'],
+  ['anno', 'Anno'], ['distanza', 'Distanza dal Sole'], ['velocita', 'Velocità orbitale'],
+  ['ecc', 'Excentricità'], ['incl', 'Inclinazione orbitale'], ['obl', 'Inclinazione dell\'asse'],
+  ['atm', 'Atmosfera'], ['lune', 'Lune'], ['eta', 'Età stimata']
+];
+const ORDINE_CAMPI_LUNA = [
+  ['distanza', 'Distanza'], ['periodo', 'Periodo orbitale'],
+  ['diametro', 'Diametro'], ['scoperta', 'Scoperta']
+];
+
+function esc(s){
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function costruisciTabella(campi, ordine){
+  let html = '<table class="scheda-tabelle"><tbody>';
+  for(const [k, etichetta] of ordine){
+    if(campi && campi[k] != null){
+      html += `<tr><th>${esc(etichetta)}</th><td>${esc(campi[k])}</td></tr>`;
+    }
+  }
+  return html + '</tbody></table>';
+}
+
+function costruisciFigura(corpo){
+  const voce = IMG[corpo.img];
+  if(!voce) return '';
+  return `
+    <figure class="scheda-img">
+      <img src="${esc(voce.u)}" alt="Fotografia di ${esc(corpo.nome)}" loading="lazy"
+           data-fallback="${esc(corpo.id)}">
+      <figcaption>${esc(corpo.did)}
+        <span class="credito">· Foto: <a href="${esc(voce.p)}" target="_blank" rel="noopener">${esc(voce.c)}</a> · ${esc(voce.l)}</span>
+      </figcaption>
+    </figure>`;
+}
+
+// Se un'immagine non è caricabile (offline…), la sostituisce con la
+// texture procedurale generata per quel corpo.
+function attivaFallbackImmagini(){
+  document.querySelectorAll('#scheda-corpo img[data-fallback]').forEach(img => {
+    img.addEventListener('error', () => {
+      const corpo = PER_ID.get(img.dataset.fallback);
+      if(!corpo || img.dataset.sostituita) return;
+      img.dataset.sostituita = '1';
+      const tela = document.createElement('canvas');
+      tela.width = 512; tela.height = 256;
+      tela.getContext('2d').drawImage(textureProcedurale(corpo.tex).image, 0, 0);
+      img.replaceWith(tela);
+      const nota = document.createElement('p');
+      nota.className = 'img-nota';
+      nota.textContent = 'Immagine non disponibile (offline): vista procedurale.';
+      tela.after(nota);
+    }, { once: true });
+  });
+}
+
+function apriScheda(corpo){
+  if(!corpo) return;
+  corpoScheda = corpo;
+  const eLunare = !!corpo.gruppoMadre;
+  $('scheda-nome').textContent = corpo.nome;
+  $('scheda-tipo').textContent = corpo.tipo;
+
+  // Briciolette: naviga tra i corpi principali in ordine.
+  const briciolette = $('scheda-briciolette');
+  briciolette.innerHTML = '';
+  if(!eLunare){
+    const idx = CORPI.indexOf(corpo);
+    const prec = document.createElement('button');
+    prec.textContent = '‹ precedente';
+    prec.addEventListener('click', () => apriScheda(CORPI[(idx - 1 + CORPI.length) % CORPI.length]));
+    const succ = document.createElement('button');
+    succ.textContent = 'successiva ›';
+    succ.style.marginLeft = '10px';
+    succ.addEventListener('click', () => apriScheda(CORPI[(idx + 1) % CORPI.length]));
+    briciolette.append(prec, document.createTextNode(' · '), succ);
+  }
+
+  let html = costruisciFigura(corpo);
+  html += `<p class="desc">${esc(corpo.desc)}</p>`;
+  if(corpo.curiosita && corpo.curiosita.length){
+    html += '<h4>Lo sapevi che…</h4><ul class="curiosita">' +
+      corpo.curiosita.map(q => `<li>${esc(q)}</li>`).join('') + '</ul>';
+  }
+  if(eLunare){
+    html += costruisciTabella(corpo.campi, ORDINE_CAMPI_LUNA);
+  } else {
+    html += costruisciTabella(corpo.campi, ORDINE_CAMPI);
+    if(corpo.lune && corpo.lune.length){
+      html += `<h4>Lune (${corpo.lune.length})</h4><div class="lune-box">` +
+        corpo.lune.map(l => `<button class="luna-btn" data-luna="${esc(l.id)}">${esc(l.nome)}</button>`).join('') +
+        '</div>';
+    }
+  }
+  html += `<div class="scheda-creditini">Dati: NASA/NSSDCA e JPL Solar System Dynamics ·
+    elementi orbitale J2000 (approssimati per i pianeti nani e asteroidi) ·
+    fotografie: NASA/ESA/ESO via Wikimedia Commons ·
+    texture planetarie: <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a> (CC BY 4.0).</div>`;
+
+  $('scheda-corpo').innerHTML = html;
+  attivaFallbackImmagini();
+  $('scheda-corpo').querySelectorAll('[data-luna]').forEach(b => {
+    b.addEventListener('click', () => apriScheda(PER_ID.get(b.dataset.luna)));
+  });
+  $('scheda').classList.remove('nascosto');
+  $('scheda-corpo').scrollTop = 0;
+  evidenziaSelettore(corpo.id);
+}
+
+function chiudiScheda(){
+  $('scheda').classList.add('nascosto');
+  corpoScheda = null;
+}
+
+/* ==========================================================================
+   INTERAZIONI: hover, clic, focus e follow, tour
+   ========================================================================== */
+const raycaster = new THREE.Raycaster();
+const puntatore = new THREE.Vector2();
+const _zero = new THREE.Vector3();
+let clicTimer = null;
+
+function corpoSottoIlPuntatore(ev){
+  puntatore.x = (ev.clientX / innerWidth) * 2 - 1;
+  puntatore.y = -(ev.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(puntatore, camera);
+  const mesh = [];
+  for(const c of TUTTI){ if(c.mesh) mesh.push(c.mesh); }
+  const hits = raycaster.intersectObjects(mesh, false);
+  return hits.length ? hits[0].object.userData.corpo : null;
+}
+
+function mostraTooltip(corpo, ev){
+  const t = $('tooltip');
+  t.innerHTML = `<b>${esc(corpo.nome)}</b> <span>· doppio clic per seguire</span>`;
+  t.style.left = ev.clientX + 'px';
+  t.style.top = ev.clientY + 'px';
+  t.classList.remove('nascosto');
+}
+
+function nascondiTooltip(){ $('tooltip').classList.add('nascosto'); }
+
+function focusSu(id){
+  const corpo = PER_ID.get(id);
+  if(!corpo) return;
+  seguace = corpo;
+  corpo.posWorldPrec = corpo.posWorld.clone();
+  const dir = new THREE.Vector3().subVectors(camera.position, corpo.posWorld);
+  if(dir.lengthSq() < 1e-9) dir.set(0, 0.4, 1);
+  dir.normalize();
+  const dist = clamp(raggioDi(corpo) * 7, 0.9, 600);
+  animCam = {
+    p0: camera.position.clone(), t0: controlli.target.clone(),
+    dir, dist, origin: false,
+    dur: riduciMovimento ? 0.01 : 1.5, elapsed: 0
+  };
+  evidenziaSelettore(id);
+  tourTempo = 0;
+}
+
+function vistaGenerale(){
+  seguace = null;
+  animCam = {
+    p0: camera.position.clone(), t0: controlli.target.clone(),
+    dir: new THREE.Vector3(0, 0.45, 1).normalize(),
+    dist: miscelaTarget === 1 ? 16000 : 560, origin: true,
+    dur: riduciMovimento ? 0.01 : 1.8, elapsed: 0
+  };
+  evidenziaSelettore('');
+}
+
+function aggiornaCamera(dt){
+  if(animCam){
+    animCam.elapsed += dt;
+    const k = easeInOut(clamp(animCam.elapsed / animCam.dur, 0, 1));
+    const bersaglio = animCam.origin ? _zero : seguace.posWorld;
+    const p1 = _tmpV.copy(bersaglio).addScaledVector(animCam.dir, animCam.dist);
+    camera.position.lerpVectors(animCam.p0, p1, k);
+    controlli.target.lerpVectors(animCam.t0, bersaglio, k);
+    if(k >= 1) animCam = null;
+  } else if(seguace){
+    // Segui il corpo: la camera si trasla della stessa variazione.
+    if(seguace.posWorldPrec){
+      _tmpV.subVectors(seguace.posWorld, seguace.posWorldPrec);
+      camera.position.add(_tmpV);
+    }
+    controlli.target.copy(seguace.posWorld);
+  }
+  if(seguace){
+    if(!seguace.posWorldPrec) seguace.posWorldPrec = new THREE.Vector3();
+    seguace.posWorldPrec.copy(seguace.posWorld);
+  }
+}
+
+/* ---------------------------- Tour automatico ---------------------------- */
+const TOUR = ['sole', 'mercurio', 'venere', 'terra', 'marte', 'giove',
+              'saturno', 'urano', 'nettuno', 'plutone', 'eride'];
+
+function cambiaTour(){
+  tourAttivo = !tourAttivo;
+  $('btn-tour').classList.toggle('attivo', tourAttivo);
+  $('btn-tour').setAttribute('aria-pressed', String(tourAttivo));
+  if(tourAttivo){ tourIdx = -1; tourTempo = 99; }
+}
+
+function aggiornaTour(dt){
+  if(!tourAttivo) return;
+  tourTempo += dt;
+  if(tourTempo >= 9){
+    tourTempo = 0;
+    tourIdx = (tourIdx + 1) % TOUR.length;
+    const id = TOUR[tourIdx];
+    focusSu(id);
+    apriScheda(PER_ID.get(id));
+  }
+}
+
+/* ==========================================================================
+   PANNELLO COMANDI, TASTIERA, RIDIMENSIONAMENTO
+   ========================================================================== */
+function collegamentiUI(){
+  collegamentiTempo();
+  creaSelettore();
+  applicaSlider();
+  impostaVelocita(1, true);
+
+  $('btn-controlli').addEventListener('click', () => {
+    const pannello = $('controlli');
+    const chiuso = pannello.classList.toggle('chiuso');
+    $('btn-controlli').setAttribute('aria-expanded', String(!chiuso));
+  });
+  $('tg-etichette').addEventListener('change', e => { etichetteAttive = e.target.checked; });
+  $('tg-orbite').addEventListener('change', e => {
+    orbiteAttive = e.target.checked;
+    for(const c of CORPI){ if(c.lineaOrbita) c.lineaOrbita.visible = orbiteAttive; }
+  });
+  $('tg-scie').addEventListener('change', e => {
+    scieAttive = e.target.checked;
+    if(!scieAttive) azzeraScie();
+    for(const c of CORPI){ if(c.scie) c.scie.visible = scieAttive; }
+  });
+  $('tg-griglia').addEventListener('change', e => { griglia.visible = e.target.checked; });
+  $('tg-kuiper').addEventListener('change', e => { kuiper.visible = e.target.checked; });
+  $('btn-scala').addEventListener('click', cambiaScala);
+  $('btn-vista').addEventListener('click', vistaGenerale);
+  $('btn-tour').addEventListener('click', cambiaTour);
+  $('scheda-chiudi').addEventListener('click', chiudiScheda);
+  $('scheda-inquadra').addEventListener('click', () => {
+    if(corpoScheda) focusSu(corpoScheda.id);
+  });
+
+  addEventListener('keydown', ev => {
+    if(ev.key === 'Escape'){ chiudiScheda(); if(tourAttivo) cambiaTour(); }
+    if(ev.key === ' ' && ev.target === document.body){
+      ev.preventDefault();
+      $('btn-pausa').click();
+    }
+  });
+
+  // Hover, clic semplice (scheda), doppio clic (inquadra e segui).
+  const canvas = renderer.domElement;
+  canvas.addEventListener('pointermove', ev => {
+    const corpo = corpoSottoIlPuntatore(ev);
+    if(corpo){
+      mostraTooltip(corpo, ev);
+      canvas.style.cursor = 'pointer';
+    } else {
+      nascondiTooltip();
+      canvas.style.cursor = '';
+    }
+  });
+  canvas.addEventListener('pointerleave', nascondiTooltip);
+  canvas.addEventListener('click', ev => {
+    if(clicTimer) return;               // secondo clic di un doppio: gestito sotto
+    clicTimer = setTimeout(() => {
+      clicTimer = null;
+      const corpo = corpoSottoIlPuntatore(ev);
+      if(corpo) apriScheda(corpo);
+    }, 260);
+  });
+  canvas.addEventListener('dblclick', ev => {
+    if(clicTimer){ clearTimeout(clicTimer); clicTimer = null; }
+    const corpo = corpoSottoIlPuntatore(ev);
+    if(corpo){ focusSu(corpo.id); apriScheda(corpo); }
+  });
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+    rendererEtichette.setSize(innerWidth, innerHeight);
+  });
+}
+
+/* ==========================================================================
+   LOOP DI ANIMAZIONE
+   ========================================================================== */
+function animazione(){
+  renderer.setAnimationLoop(() => {
+    const ora = performance.now();
+    let dt = (ora - ultimoT) / 1000;
+    ultimoT = ora;
+    if(dt > 0.1) dt = 0.1;              // protegge dal salto dopo il cambio scheda
+
+    if(!inPausa) tGiorni += velocita * dt;
+
+    // Transizione fra le due scale.
+    if(miscela !== miscelaTarget){
+      miscela += (miscelaTarget - miscela) * Math.min(1, dt * 2.4);
+      if(Math.abs(miscelaTarget - miscela) < 0.002) miscela = miscelaTarget;
+    }
+
+    aggiornaCorpi(tGiorni, camera.position);
+    aggiornaCamera(dt);
+    aggiornaTour(dt);
+    controlli.update();
+    aggiornaDataSim();
+
+    renderer.render(scena, camera);
+    rendererEtichette.render(scena, camera);
+
+    if(primoFrame){
+      primoFrame = false;
+      $('boot').classList.add('nascosto');
+    }
+  });
+}
+
+// Avvio effettivo.
+avvia();
+</script>
+</body>
+</html>
